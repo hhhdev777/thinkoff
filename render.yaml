@@ -1,0 +1,28 @@
+# Render blueprint.
+#
+# The stack is Python 3 standard library only, so the build step installs
+# nothing -- requirements.txt is deliberately empty. Render sets $PORT, which
+# server/thinkoff.py already reads, and binds 0.0.0.0 by default.
+services:
+  - type: web
+    name: thinkoff
+    runtime: python
+    plan: free
+    buildCommand: "pip install -r requirements.txt"
+    startCommand: "python server/thinkoff.py"
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.4"
+
+      # Free instances have an ephemeral filesystem: every deploy and every
+      # spin-down wipes the accounts. To keep them, attach a persistent disk
+      # (a paid feature) and point the record at it by uncommenting both the
+      # THINKOFF_DATA variable and the disk block below.
+      # - key: THINKOFF_DATA
+      #   value: /var/data/thinkoff.json
+
+    # disk:
+    #   name: thinkoff-data
+    #   mountPath: /var/data
+    #   sizeGB: 1

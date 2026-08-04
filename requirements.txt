@@ -1,0 +1,6 @@
+# Intentionally empty.
+#
+# Thinkoff runs on the Python 3 standard library alone -- the HTTP server,
+# the WebSocket framing and the match engine are all hand-rolled in
+# server/thinkoff.py. This file exists so hosts that expect a Python
+# manifest can detect the runtime and run a no-op install.

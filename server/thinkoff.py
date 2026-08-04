@@ -33,7 +33,13 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
+# THINKOFF_DATA points the record at a persistent disk when the app is hosted:
+# most platforms give a web service an ephemeral filesystem, so leaving this at
+# the default on one means every deploy wipes the accounts.
+DATA_FILE = os.environ.get(
+    "THINKOFF_DATA",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json"),
+)
 WS_MAGIC = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 ROUNDS_PER_GAME = 5          # puzzles inside one round
@@ -137,6 +143,9 @@ class Database:
         with self.lock:
             tmp = self.path + ".tmp"
             try:
+                parent = os.path.dirname(self.path)
+                if parent and not os.path.isdir(parent):
+                    os.makedirs(parent, exist_ok=True)
                 with open(tmp, "w", encoding="utf-8") as fh:
                     json.dump(self.data, fh, separators=(",", ":"))
                 os.replace(tmp, self.path)

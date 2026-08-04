@@ -12,6 +12,20 @@ To play with someone on your Wi-Fi, give them the LAN address the server prints.
 
 ---
 
+## Hosting it
+
+The repo carries a `render.yaml` blueprint, but the settings matter more than the file — any host works if you give it these three:
+
+| Setting | Value |
+|---|---|
+| Language / runtime | **Python 3** (not Node — there is no `package.json` and never will be) |
+| Build command | `pip install -r requirements.txt` (installs nothing; the manifest is empty on purpose) |
+| Start command | `python server/thinkoff.py` |
+
+The server reads `$PORT` and binds `0.0.0.0`, so it needs no arguments. WebSockets go over the same port as the page, and the client picks `wss://` automatically when the page is served over HTTPS.
+
+**One caveat worth knowing before you invite anyone:** most free tiers give a web service an *ephemeral* filesystem, so `server/data.json` — every account, friend code and win — is wiped on each deploy and each spin-down after idling. To keep the record, attach a persistent disk and set `THINKOFF_DATA` to a path on it (for example `/var/data/thinkoff.json`); both are commented into `render.yaml` ready to uncomment. Without a disk, treat a hosted instance as a demo rather than a home for anyone's streak.
+
 ## What a match is
 
 Two to eight players, in a room, at the same time, each on their own device.
@@ -86,8 +100,10 @@ In solo, nothing is locked — it is the onboarding funnel, so you learn a game 
 ## Layout of the code
 
 ```
+render.yaml          deploy blueprint — Python runtime, empty build, $PORT start
+requirements.txt     deliberately empty; it exists so hosts detect Python
 server/thinkoff.py   HTTP + WebSocket server, accounts, friends, rooms, match engine, the record
-server/data.json     created on first run — accounts and results
+server/data.json     created on first run — accounts and results (gitignored; override with $THINKOFF_DATA)
 index.html
 css/style.css        themes, the square-play-area rule, every component
 js/rng.js            seeded generation — the reason a match is fair
