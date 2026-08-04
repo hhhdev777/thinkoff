@@ -1,0 +1,8 @@
+# the server's database: accounts, friend codes, tokens and results.
+# generated on first run, and it must never be published.
+server/data.json
+server/data.json.tmp
+
+.DS_Store
+__pycache__/
+*.pyc

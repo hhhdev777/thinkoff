@@ -1,0 +1,138 @@
+/* The wire.
+   One WebSocket to the Thinkoff server, an event bus on top, and a reconnect
+   loop that re-sends `hello` with the stored token so a refresh mid-match walks
+   straight back into the same seat (the server holds it open for 25s). */
+(function (T) {
+  'use strict';
+
+  /* Identity slots.
+
+     An account is remembered by a token in localStorage, and localStorage is
+     shared by every tab on an origin -- so two tabs are the same player, which
+     makes testing a duel on one machine impossible. `?p=<slot>` picks a
+     different storage key, so localhost:8080/?p=2 is a second, independent
+     player in the same browser. No slot means the default account. */
+  var SLOT = (function () {
+    var m = /[?&]p=([\w-]{1,12})/.exec(location.search || '');
+    return m ? m[1] : '';
+  })();
+  var TOKEN_KEY = 'thinkoff.token' + (SLOT ? '.' + SLOT : '');
+  var listeners = {};
+  var ws = null;
+  var status = 'offline';          // offline | connecting | online
+  var queue = [];
+  var attempts = 0;
+  var retryTimer = 0;
+  var pendingName = null;
+
+  function url() {
+    var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (location.protocol === 'file:') return null;      // opened without the server
+    return proto + '//' + location.host + '/ws';
+  }
+
+  function on(type, fn) {
+    (listeners[type] || (listeners[type] = [])).push(fn);
+    return function () { off(type, fn); };
+  }
+  function off(type, fn) {
+    var l = listeners[type];
+    if (!l) return;
+    var i = l.indexOf(fn);
+    if (i >= 0) l.splice(i, 1);
+  }
+  function emit(type, data) {
+    (listeners[type] || []).slice().forEach(function (fn) {
+      try { fn(data); } catch (e) { console.error(e); }
+    });
+    (listeners['*'] || []).slice().forEach(function (fn) { fn(type, data); });
+  }
+
+  function token() { try { return localStorage.getItem(TOKEN_KEY); } catch (e) { return null; } }
+  function setToken(t) { try { localStorage.setItem(TOKEN_KEY, t); } catch (e) {} }
+  function clearToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) {} }
+
+  function setStatus(s) {
+    if (status === s) return;
+    status = s;
+    emit('status', s);
+  }
+
+  function connect(name) {
+    if (name) pendingName = name;
+    var u = url();
+    if (!u) { setStatus('nofile'); return; }
+    if (ws && (ws.readyState === 0 || ws.readyState === 1)) {
+      if (ws.readyState === 1) hello();
+      return;
+    }
+    setStatus('connecting');
+    try { ws = new WebSocket(u); } catch (e) { retry(); return; }
+
+    ws.onopen = function () {
+      attempts = 0;
+      hello();
+      while (queue.length) ws.send(queue.shift());
+    };
+    ws.onmessage = function (ev) {
+      var msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (msg.t === 'welcome') {
+        if (msg.me && msg.me.token) setToken(msg.me.token);
+        pendingName = null;
+        setStatus('online');
+      }
+      if (msg.t === 'error' && /name/i.test(msg.message || '')) pendingName = null;
+      emit(msg.t, msg);
+    };
+    ws.onclose = function () { ws = null; setStatus('offline'); retry(); };
+    ws.onerror = function () { try { ws.close(); } catch (e) {} };
+  }
+
+  function hello() {
+    var t = token();
+    if (!t && !pendingName) { setStatus('anon'); return; }
+    send({ t: 'hello', token: t, name: pendingName });
+  }
+
+  function retry() {
+    if (retryTimer) return;
+    if (!token() && !pendingName) return;              // nothing to sign in as
+    attempts++;
+    var wait = Math.min(8000, 400 * Math.pow(1.7, Math.min(attempts, 7)));
+    retryTimer = setTimeout(function () { retryTimer = 0; connect(); }, wait);
+  }
+
+  function send(obj) {
+    var raw = JSON.stringify(obj);
+    if (ws && ws.readyState === 1) ws.send(raw);
+    else { queue.push(raw); if (queue.length > 40) queue.shift(); connect(); }
+  }
+
+  function signOut() {
+    clearToken();
+    pendingName = null;
+    if (ws) { try { ws.close(); } catch (e) {} }
+    ws = null;
+    setStatus('anon');
+  }
+
+  /* keepalive: a silent ping keeps proxies from culling an idle duel lobby */
+  setInterval(function () { if (ws && ws.readyState === 1) send({ t: 'ping' }); }, 25000);
+
+  window.addEventListener('online', function () { attempts = 0; connect(); });
+
+  T.net = {
+    connect: connect, send: send, on: on, off: off, signOut: signOut,
+    hasToken: function () { return !!token(); },
+    status: function () { return status; },
+    available: function () { return !!url(); },
+    slot: function () { return SLOT; },
+    /* links must carry the identity slot with them, or a shared room link
+       would drop the second tab back onto the first tab's account */
+    link: function (hash) {
+      return location.origin + location.pathname + (location.search || '') +
+        (hash ? '#' + hash : '');
+    }
+  };
+})(window.Thinkoff || (window.Thinkoff = {}));
