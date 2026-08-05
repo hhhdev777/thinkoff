@@ -15,6 +15,7 @@ Room directly -- no sockets -- and asserts the rules that matter:
 """
 
 import os
+import re
 import sys
 import tempfile
 
@@ -288,7 +289,23 @@ r.submit_choice(rookie["id"], "mirror-match")
 ok(r.seat(rookie["id"]).proposal == "mirror-match", "a pooled game must be accepted")
 
 ok(TK.games_for(TK.DB.by_id(rookie["id"])) == TK.FREE_GAMES, "a new player starts on the free games")
-ok(len(TK.FREE_GAMES) == 3, "three games should be unlocked from the start")
+ok(len(TK.FREE_GAMES) == 4, "four games should be unlocked from the start")
+ok("arrow-hop" not in r.pool(), "a 15-win game leaked into a 12-win pool")
+ok("ink-test" in r.pool() and "series" in r.pool(), "the veteran's mid-ladder unlocks should be in the pool")
+
+# the unlock ladder should climb without gaps or ties that waste a rung
+thresholds = [it["wins"] for it in TK.CATALOG if it["kind"] == "game"]
+ok(thresholds == sorted(thresholds), "the game catalog is not in unlock order: %s" % thresholds)
+ok(len(TK.GAME_IDS) == len(set(TK.GAME_IDS)), "duplicate game id in the catalog")
+
+# the client and the server must agree on which games exist -- adding one to
+# js/games.js and forgetting server/thinkoff.py silently makes it unpickable
+GAMES_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "js", "games.js")
+with open(GAMES_JS, encoding="utf-8") as fh:
+    client_ids = re.findall(r"^\s*id: '([a-z-]+)', name:", fh.read(), re.M)
+ok(sorted(client_ids) == sorted(TK.GAME_IDS),
+   "client/server game lists differ:\n  only in js/games.js: %s\n  only in the catalog: %s"
+   % (sorted(set(client_ids) - set(TK.GAME_IDS)), sorted(set(TK.GAME_IDS) - set(client_ids))))
 
 # --------------------------------------------------------------------------
 # 7. the economy: thresholds, streaks, season-stamped badges (#1, #2, #6)

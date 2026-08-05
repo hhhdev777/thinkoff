@@ -84,14 +84,24 @@ There are no image files. Everything is generated:
 
 Three are unlocked from the start; the rest are proof-of-achievement unlocks. Gating is enforced **on the server** — `Room.pool()` is the union of what everyone in the room has earned, so a veteran can show a rookie something new, and a patched client still cannot pick a game nobody has unlocked.
 
+Twelve games, on a ladder that keeps unlocking for the first 35 wins.
+
 | Game | Reads | Unlocks at |
 |---|---|---|
 | Odd Tile — one tile is a shade off | perception | start |
 | Sum Pair — exactly one pair hits the target | arithmetic | start |
 | Order Up — tap every number, smallest to largest | sequencing | start |
+| Twin Tiles — exactly two tiles match, find the pair | scanning | start |
 | Next Glyph — the pattern turns and counts | pattern | 3 wins |
+| Ink Test — tap the ink colour, never the word | interference | 5 wins |
+| Series — four numbers, one rule, what comes fifth | reasoning | 8 wins |
 | Mirror Match — flip the pattern left-to-right in your head | spatial | 10 wins |
+| Arrow Hop — start on the ring and follow the arrows | tracking | 15 wins |
+| Spin Match — same shape turned; reflections don't count | rotation | 20 wins |
 | Truth Grid — exactly one speaker lies | deduction | 25 wins |
+| Scales — two balanced scales fix every weight | inference | 35 wins |
+
+They're deliberately spread across different faculties, because a duel where every game rewards the same knack is really one game played five times. Ink Test punishes reading; Scales punishes guessing; Arrow Hop punishes losing your place. Difficulty also climbs *within* a round — the five puzzles run from level 0 to level 4, so grids grow, shades narrow and rules gain a second step.
 
 Plus titles (1/10/30/75 wins), themes (5/15/25/40 wins), and two season badges (15 and 40 wins **within** the current season).
 
@@ -154,10 +164,10 @@ python3 test/server_test.py
 /System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc test/render.js
 ```
 
-Run from the project root. 117 + 8124 + 56 checks.
+Run from the project root. 122 + 16392 + 71 checks.
 
-- **`test/server_test.py`** drives the match engine directly with the phase timers under manual control: the coin lands on both sides across 60 flips and only ever on a game somebody proposed; a majority vote wins and a 2–2 tie reaches both tied games across 40 breaks; the lower *combined* time wins a team round even when the losing side has the single fastest player; a round win writes nothing and only `finish_match` writes a win; a forfeit costs the quitter and leaves the opponent's record byte-identical; locked games are refused; badges are season-stamped and survive rollover.
-- **`test/headless.js`** stubs a minimal DOM and checks seeded determinism, per-game puzzle invariants across 300 seeds (Sum Pair has exactly one valid pair, Truth Grid exactly one consistent solution, Mirror Match's answer really is the mirror, Order Up is strictly sorted), a full render-and-solve of every game at every difficulty, the solo store's rules, and that art is deterministic and every game has a distinct colour.
+- **`test/server_test.py`** drives the match engine directly with the phase timers under manual control: the coin lands on both sides across 60 flips and only ever on a game somebody proposed; a majority vote wins and a 2–2 tie reaches both tied games across 40 breaks; the lower *combined* time wins a team round even when the losing side has the single fastest player; a round win writes nothing and only `finish_match` writes a win; a forfeit costs the quitter and leaves the opponent's record byte-identical; locked games are refused; badges are season-stamped and survive rollover. It also parses `js/games.js` and fails if the client and the server disagree about which games exist — adding one to a single side is otherwise a silent bug.
+- **`test/headless.js`** stubs a minimal DOM and checks seeded determinism plus per-game puzzle invariants across 300 seeds: Sum Pair has exactly one valid pair, Truth Grid exactly one consistent solution, Mirror Match's answer really is the mirror, Order Up is strictly sorted, Twin Tiles has exactly one duplicated pattern, Ink Test's word never names its own ink, Series' answer actually continues its rule, Arrow Hop's trail stays on the board and ends where the answer says, Spin Match's answer is a rotation and no decoy is, and both of Scales' clues balance. Then a full render-and-solve of every game at every difficulty — including that a wrong tap misses rather than ends the puzzle — the solo store's rules, and that art is deterministic and every game has a distinct colour.
 - **`test/render.js`** runs the real UI modules against a DOM stub and pushes every server phase through the router — lobby, both selection mechanisms, coin, tally, countdown, all six games in play, round results, four match endings, and the whole solo lane — failing on any throw. It is the cheap substitute for clicking through the app by hand.
 
 ## Known limits

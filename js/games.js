@@ -319,6 +319,360 @@
     }
   });
 
+  /* ------------------------------------------------------------------ 7 */
+  function seq(n) { var a = []; for (var i = 0; i < n; i++) a.push(i); return a; }
+
+  def({
+    id: 'twin-tiles', name: 'Twin Tiles', icon: '⧉',
+    blurb: 'Exactly two tiles match. Find the pair.',
+    build: function (r, lvl) {
+      var size = [3, 4, 4, 5, 5][lvl] || 4, n = size * size;
+      var seen = {}, pats = [], guard = 0;
+      /* 3..6 lit cells out of 9 gives 420 distinct patterns -- far more than
+         the 24 a board needs, so the rejection loop always terminates */
+      while (pats.length < n - 1 && guard++ < 4000) {
+        var bits = 0;
+        r.sample(seq(9), r.int(3, 6)).forEach(function (i) { bits |= (1 << i); });
+        if (!seen[bits]) { seen[bits] = 1; pats.push(bits); }
+      }
+      var twin = r.pick(pats);
+      var cells = r.shuffle(pats.concat([twin]));
+      var pair = [];
+      cells.forEach(function (v, i) { if (v === twin) pair.push(i); });
+      return { size: size, cells: cells, pair: pair, twin: twin };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Two tiles are identical. Tap both.';
+      ui.board.className = 'board grid';
+      ui.board.style.setProperty('--cols', d.size);
+      var sel = null, tiles = [];
+      d.cells.forEach(function (bits, i) {
+        var t = tile();
+        var g = el('div', 'mini');
+        g.style.setProperty('--n', 3);
+        for (var b = 0; b < 9; b++) g.appendChild(el('b', (bits & (1 << b)) ? 'on' : ''));
+        t.appendChild(g);
+        t.onclick = function () {
+          if (sel === i) { sel = null; t.classList.remove('sel'); return; }
+          if (sel === null) { sel = i; t.classList.add('sel'); return; }
+          if (d.cells[sel] === bits) {
+            t.classList.add('done'); tiles[sel].classList.add('done');
+            api.solve();
+          } else {
+            api.miss(t); tiles[sel].classList.remove('sel'); sel = null;
+          }
+        };
+        tiles.push(t);
+        ui.board.appendChild(t);
+      });
+    }
+  });
+
+  /* ------------------------------------------------------------------ 8 */
+  var INKS = [
+    { name: 'RED', css: '#ff4d4d' }, { name: 'BLUE', css: '#4d8cff' },
+    { name: 'GREEN', css: '#3ddc7f' }, { name: 'GOLD', css: '#ffc233' },
+    { name: 'PINK', css: '#ff5fd0' }, { name: 'CYAN', css: '#2fe3f0' }
+  ];
+  def({
+    id: 'ink-test', name: 'Ink Test', icon: '🖍',
+    blurb: 'Tap the colour of the ink, never the word.',
+    build: function (r, lvl) {
+      var count = lvl >= 2 ? 6 : 4;
+      var pool = r.sample(seq(INKS.length), count);
+      var ink = r.pick(pool);
+      /* the word never names its own ink -- without the mismatch there is no
+         interference to fight, and the puzzle stops being this puzzle */
+      var word = r.pick(pool.filter(function (i) { return i !== ink; }));
+      var opts = r.shuffle(pool);
+      return { word: word, ink: ink, opts: opts, answer: opts.indexOf(ink), count: count };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Tap the ink colour — not the word';
+      ui.board.className = 'board col';
+      var head = el('div', 'targetrow');
+      var w = el('div', 'inkword', INKS[d.word].name);
+      w.style.color = INKS[d.ink].css;
+      head.appendChild(w);
+      ui.board.appendChild(head);
+
+      var opts = el('div', 'optrow' + (d.count === 6 ? ' six' : ''));
+      d.opts.forEach(function (ci, i) {
+        var t = tile();
+        t.classList.add('swatch');
+        var chip = el('span', 'chip');
+        chip.style.background = INKS[ci].css;
+        t.appendChild(chip);
+        t.onclick = function () { i === d.answer ? api.solve() : api.miss(t); };
+        opts.appendChild(t);
+      });
+      ui.board.appendChild(opts);
+    }
+  });
+
+  /* ------------------------------------------------------------------ 9 */
+  def({
+    id: 'series', name: 'Series', icon: '∑',
+    blurb: 'Four numbers, one rule. What comes fifth?',
+    build: function (r, lvl) {
+      var kinds = lvl === 0 ? ['add'] : lvl === 1 ? ['add', 'alt'] : ['add', 'alt', 'mul', 'fib'];
+      var kind = r.pick(kinds), nums = [], i, a, b, step;
+
+      if (kind === 'add') {
+        a = r.int(2, 20); step = r.int(2, 9) * (lvl >= 2 && r.chance(0.4) ? -1 : 1);
+        if (step < 0) a = r.int(60, 99);
+        for (i = 0; i < 5; i++) nums.push(a + step * i);
+      } else if (kind === 'alt') {
+        a = r.int(2, 15); var s1 = r.int(2, 8), s2 = r.int(2, 8);
+        while (s2 === s1) s2 = r.int(2, 8);
+        nums.push(a);
+        for (i = 1; i < 5; i++) nums.push(nums[i - 1] + (i % 2 ? s1 : s2));
+      } else if (kind === 'mul') {
+        a = r.int(1, 4); step = r.int(2, 3);
+        for (i = 0; i < 5; i++) nums.push(a * Math.pow(step, i));
+      } else {
+        a = r.int(1, 6); b = r.int(2, 9);
+        nums = [a, b];
+        for (i = 2; i < 5; i++) nums.push(nums[i - 1] + nums[i - 2]);
+      }
+
+      var answer = nums[4], shown = nums.slice(0, 4);
+      var deltas = [1, -1, 2, -2, 3, -3, 5, -5, 10, -10];
+      var opts = [answer], k = 0;
+      while (opts.length < 4 && k < deltas.length) {
+        var cand = answer + deltas[k++] * (Math.abs(answer) > 40 ? 2 : 1);
+        if (cand > 0 && opts.indexOf(cand) < 0) opts.push(cand);
+      }
+      while (opts.length < 4) opts.push(answer + opts.length * 7);
+      var order = r.shuffle(seq(4));
+      return {
+        shown: shown, answer: answer, kind: kind,
+        opts: order.map(function (i) { return opts[i]; }),
+        correct: order.indexOf(0)
+      };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'What continues the series?';
+      ui.board.className = 'board col';
+      var row = el('div', 'seqrow');
+      d.shown.forEach(function (v) {
+        var c = el('div', 'tile flat num');
+        c.appendChild(el('span', 'v', v));
+        row.appendChild(c);
+      });
+      var q = el('div', 'tile'); q.appendChild(el('span', 'qmark', '?'));
+      row.appendChild(q);
+      ui.board.appendChild(row);
+
+      var opts = el('div', 'optrow');
+      d.opts.forEach(function (v, i) {
+        var t = tile();
+        t.appendChild(el('span', 'v', v));
+        t.onclick = function () { i === d.correct ? api.solve() : api.miss(t); };
+        opts.appendChild(t);
+      });
+      ui.board.appendChild(opts);
+    }
+  });
+
+  /* ----------------------------------------------------------------- 10 */
+  var DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];        // up, right, down, left
+  function arrowNode(dir) {
+    var wrap = el('div', 'glyph arrow');
+    wrap.innerHTML =
+      '<svg viewBox="0 0 100 100" aria-hidden="true"><g transform="rotate(' + (dir * 90) + ' 50 50)" ' +
+      'fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M50 78 L50 26"/><path d="M30 46 L50 24 L70 46"/></g></svg>';
+    return wrap;
+  }
+  def({
+    id: 'arrow-hop', name: 'Arrow Hop', icon: '⤴',
+    blurb: 'Start on the ring and follow the arrows.',
+    build: function (r, lvl) {
+      var size = [3, 4, 4, 5, 5][lvl] || 4;
+      var hops = [2, 3, 3, 4, 4][lvl] || 3;
+      var n = size * size, path = null, attempt, i;
+
+      /* Walk a path of distinct cells FIRST, then point each cell's arrow at
+         the next one. Generating arrows and hoping is how you end up with a
+         trail that runs off the board or loops. */
+      for (attempt = 0; attempt < 200 && !path; attempt++) {
+        var cur = r.int(0, n - 1), visited = {}, trail = [cur], ok = true;
+        visited[cur] = 1;
+        for (i = 0; i < hops && ok; i++) {
+          var x = cur % size, y = Math.floor(cur / size), moves = [];
+          DIRS.forEach(function (dv, di) {
+            var nx = x + dv[0], ny = y + dv[1], id = ny * size + nx;
+            if (nx >= 0 && nx < size && ny >= 0 && ny < size && !visited[id]) {
+              moves.push({ dir: di, cell: id });
+            }
+          });
+          if (!moves.length) { ok = false; break; }
+          var mv = r.pick(moves);
+          trail.push(mv.cell);
+          visited[mv.cell] = 1;
+          cur = mv.cell;
+        }
+        if (ok && trail.length === hops + 1) path = trail;
+      }
+      if (!path) path = [0, 1];                       // degenerate board, still solvable
+
+      var dirs = [];
+      for (i = 0; i < n; i++) dirs.push(r.int(0, 3));
+      for (i = 0; i < path.length - 1; i++) {
+        var from = path[i], to = path[i + 1];
+        var dx = (to % size) - (from % size), dy = Math.floor(to / size) - Math.floor(from / size);
+        DIRS.forEach(function (dv, di) { if (dv[0] === dx && dv[1] === dy) dirs[from] = di; });
+      }
+      return { size: size, dirs: dirs, start: path[0], answer: path[path.length - 1], hops: path.length - 1 };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'From the ring, follow ' + d.hops + ' arrow' +
+        (d.hops === 1 ? '' : 's') + '. Tap where you land.';
+      ui.board.className = 'board grid';
+      ui.board.style.setProperty('--cols', d.size);
+      d.dirs.forEach(function (dir, i) {
+        var t = tile();
+        if (i === d.start) t.classList.add('start');
+        t.appendChild(arrowNode(dir));
+        t.onclick = function () { i === d.answer ? api.solve() : api.miss(t); };
+        ui.board.appendChild(t);
+      });
+    }
+  });
+
+  /* ----------------------------------------------------------------- 11 */
+  function rot90(c, n) {
+    var o = [];
+    for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) o.push(c[(n - 1 - x) * n + y]);
+    return o;
+  }
+  def({
+    id: 'spin-match', name: 'Spin Match', icon: '⟳',
+    blurb: 'Same shape, turned. Reflections do not count.',
+    build: function (r, lvl) {
+      var n = lvl >= 3 ? 4 : 3, count = 4 + Math.min(lvl, 2);
+      var cells = null, rots = null, mirs = null, a, x, y;
+
+      for (a = 0; a < 120 && !cells; a++) {
+        var c = new Array(n * n).fill(0);
+        r.sample(seq(n * n), count).forEach(function (i) { c[i] = 1; });
+        var rr = [c], mm = [];
+        for (x = 0; x < 3; x++) rr.push(rot90(rr[x], n));
+        rr.forEach(function (v) { mm.push(mirrorH(v, n)); });
+        var key = function (v) { return v.join(''); };
+        var rotKeys = rr.map(key), mirKeys = mm.map(key);
+        /* the shape has to be chiral: if any reflection is also a rotation
+           there is no single right answer */
+        var chiral = mirKeys.every(function (k) { return rotKeys.indexOf(k) < 0; });
+        var distinctRots = new Set(rotKeys).size === 4;
+        var distinctMirs = new Set(mirKeys).size === 4;
+        if (chiral && distinctRots && distinctMirs) { cells = c; rots = rr; mirs = mm; }
+      }
+      if (!cells) {                                    /* hand-picked chiral fallback */
+        n = 3;
+        cells = [1, 1, 0, 1, 0, 0, 1, 0, 0];
+        rots = [cells]; for (x = 0; x < 3; x++) rots.push(rot90(rots[x], n));
+        mirs = rots.map(function (v) { return mirrorH(v, n); });
+      }
+      var correct = rots[r.int(1, 3)];                 // never the untouched shape
+      var wrong = r.sample(mirs, 3);
+      var order = r.shuffle(seq(4));
+      var opts = [correct].concat(wrong);
+      return {
+        n: n, cells: cells,
+        opts: order.map(function (i) { return opts[i]; }),
+        answer: order.indexOf(0)
+      };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Which one is the same shape, just turned?';
+      ui.board.className = 'board col';
+      var head = el('div', 'targetrow');
+      var t0 = el('div', 'tile flat');
+      t0.appendChild(patternNode(d.cells, d.n));
+      head.appendChild(t0);
+      ui.board.appendChild(head);
+
+      var opts = el('div', 'optrow');
+      d.opts.forEach(function (c, i) {
+        var t = tile();
+        t.appendChild(patternNode(c, d.n));
+        t.onclick = function () { i === d.answer ? api.solve() : api.miss(t); };
+        opts.appendChild(t);
+      });
+      ui.board.appendChild(opts);
+    }
+  });
+
+  /* ----------------------------------------------------------------- 12 */
+  var SYMS = [
+    { d: '<circle cx="50" cy="50" r="33"/>', c: '#ff9f43' },
+    { d: '<rect x="17" y="17" width="66" height="66" rx="12"/>', c: '#54a0ff' },
+    { d: '<polygon points="50,13 88,85 12,85"/>', c: '#1dd1a1' }
+  ];
+  function symNode(i, cls) {
+    var s = el('span', 'sym ' + (cls || ''));
+    s.innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true" fill="' + SYMS[i].c + '">' +
+      SYMS[i].d + '</svg>';
+    return s;
+  }
+  def({
+    id: 'scales', name: 'Scales', icon: '⚖',
+    blurb: 'Two balanced scales fix every weight. Which is heaviest?',
+    build: function (r, lvl) {
+      /* Pick the coefficients, then read the weights straight off them:
+         a·S0 = b·S1 and c·S1 = d·S2 are satisfied exactly by
+         w0 = b·d, w1 = a·d, w2 = a·c. No search, no ambiguity. */
+      var a, b, c, dd, w, tries;
+      for (tries = 0; tries < 200; tries++) {
+        a = r.int(1, 3); b = r.int(1, 3); c = r.int(1, 3); dd = r.int(1, 3);
+        w = [b * dd, a * dd, a * c];
+        if (w[0] !== w[1] && w[1] !== w[2] && w[0] !== w[2]) break;
+      }
+      if (w[0] === w[1] || w[1] === w[2] || w[0] === w[2]) { a = 1; b = 2; c = 1; dd = 3; w = [6, 3, 1]; }
+
+      var wantHeavy = lvl < 3 ? true : r.chance(0.5);
+      var best = 0;
+      for (var i = 1; i < 3; i++) if (wantHeavy ? w[i] > w[best] : w[i] < w[best]) best = i;
+      var order = r.shuffle(seq(3));
+      return {
+        clues: [{ l: { sym: 0, n: a }, rr: { sym: 1, n: b } },
+                { l: { sym: 1, n: c }, rr: { sym: 2, n: dd } }],
+        weights: w, heavy: wantHeavy,
+        opts: order, answer: order.indexOf(best)
+      };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Both scales balance. Tap the ' + (d.heavy ? 'heaviest' : 'lightest') + ' shape.';
+      ui.board.className = 'board col';
+      var wrap = el('div', 'scales');
+      d.clues.forEach(function (cl) {
+        var row = el('div', 'scalerow');
+        row.appendChild(pan(cl.l));
+        row.appendChild(el('span', 'pivot', '='));
+        row.appendChild(pan(cl.rr));
+        wrap.appendChild(row);
+      });
+      ui.board.appendChild(wrap);
+
+      var opts = el('div', 'optrow three');
+      d.opts.forEach(function (si, i) {
+        var t = tile();
+        t.appendChild(symNode(si, 'big'));
+        t.onclick = function () { i === d.answer ? api.solve() : api.miss(t); };
+        opts.appendChild(t);
+      });
+      ui.board.appendChild(opts);
+
+      function pan(side) {
+        var p = el('span', 'pan');
+        for (var i = 0; i < side.n; i++) p.appendChild(symNode(side.sym));
+        return p;
+      }
+    }
+  });
+
   /* ------------------------------------------------------------------ */
   T.games = {
     all: GAMES,

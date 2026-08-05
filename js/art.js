@@ -16,7 +16,13 @@
     'order-up':     { a: '#11998e', b: '#7ee787', label: 'Sequencing' },
     'next-glyph':   { a: '#8e2de2', b: '#e94ffb', label: 'Pattern' },
     'mirror-match': { a: '#f7971e', b: '#ffd200', label: 'Spatial' },
-    'truth-grid':   { a: '#ee0979', b: '#ff6a00', label: 'Deduction' }
+    'truth-grid':   { a: '#ee0979', b: '#ff6a00', label: 'Deduction' },
+    'twin-tiles':   { a: '#6a5cff', b: '#a78bfa', label: 'Scanning' },
+    'ink-test':     { a: '#ff4ecd', b: '#ffd166', label: 'Interference' },
+    'series':       { a: '#0ba360', b: '#a8e063', label: 'Reasoning' },
+    'arrow-hop':    { a: '#2193b0', b: '#6dd5ed', label: 'Tracking' },
+    'spin-match':   { a: '#cc2b5e', b: '#f0a3bd', label: 'Rotation' },
+    'scales':       { a: '#8360c3', b: '#2ebf91', label: 'Inference' }
   };
   var FALLBACK = { a: '#5b8cff', b: '#37e2c0', label: 'Logic' };
 
@@ -104,6 +110,78 @@
         bubble(14, 82, 62, .55, false) +
         '<circle cx="100" cy="60" r="9" fill="#fff" opacity=".9"/>' +
         '<text x="100" y="65" font-size="13" font-weight="900" fill="#111" text-anchor="middle">!</text>';
+    },
+    'twin-tiles': function (u) {
+      function chip(x, y, on, op) {
+        var out = '<rect x="' + x + '" y="' + y + '" width="26" height="26" rx="7" ' +
+          'fill="url(#' + u + ')" opacity="' + op + '"/>', i, cx, cy;
+        for (i = 0; i < 4; i++) {
+          if (!(on & (1 << i))) continue;
+          cx = x + 5 + (i % 2) * 11; cy = y + 5 + Math.floor(i / 2) * 11;
+          out += '<rect x="' + cx + '" y="' + cy + '" width="8" height="8" rx="2" fill="#fff" opacity=".92"/>';
+        }
+        return out;
+      }
+      return chip(14, 14, 0x9, .45) + chip(48, 14, 0x6, .45) + chip(82, 14, 0xB, 1) +
+        chip(14, 48, 0x5, .45) + chip(48, 48, 0xC, .45) + chip(82, 48, 0x3, .45) +
+        chip(14, 82, 0xB, 1) + chip(48, 82, 0xE, .45) + chip(82, 82, 0x7, .45) +
+        '<path d="M27 27 L95 95" stroke="#fff" stroke-width="2.4" stroke-dasharray="4 6" opacity=".8"/>';
+    },
+    'ink-test': function (u) {
+      return '<rect x="12" y="24" width="96" height="34" rx="10" fill="#fff" opacity=".1"/>' +
+        '<text x="60" y="50" font-size="25" font-weight="900" fill="#4d8cff" text-anchor="middle">RED</text>' +
+        '<circle cx="34" cy="88" r="15" fill="#ff4d4d"/>' +
+        '<circle cx="70" cy="88" r="15" fill="#4d8cff" opacity=".55"/>' +
+        '<circle cx="102" cy="88" r="12" fill="#3ddc7f" opacity=".4"/>' +
+        '<circle cx="34" cy="88" r="20" fill="none" stroke="#fff" stroke-width="2.6"/>';
+    },
+    'series': function (u) {
+      var vals = [2, 5, 8, 11], out = '', i;
+      for (i = 0; i < 4; i++) {
+        out += '<rect x="' + (8 + i * 27) + '" y="30" width="22" height="26" rx="6" ' +
+          'fill="url(#' + u + ')" opacity="' + (0.45 + i * 0.15) + '"/>' +
+          '<text x="' + (19 + i * 27) + '" y="49" font-size="14" font-weight="800" ' +
+          'fill="#fff" text-anchor="middle">' + vals[i] + '</text>';
+      }
+      out += '<rect x="38" y="70" width="44" height="34" rx="10" fill="#fff" opacity=".14"/>' +
+        '<text x="60" y="97" font-size="26" font-weight="900" fill="#fff" text-anchor="middle" opacity=".85">?</text>';
+      return out;
+    },
+    'arrow-hop': function (u) {
+      function arr(cx, cy, rot, op) {
+        return '<g transform="translate(' + cx + ' ' + cy + ') rotate(' + rot + ')" fill="none" ' +
+          'stroke="url(#' + u + ')" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" ' +
+          'opacity="' + op + '"><path d="M0 11 L0 -11"/><path d="M-8 -3 L0 -12 L8 -3"/></g>';
+      }
+      return arr(28, 28, 90, 1) + arr(60, 28, 90, 1) + arr(92, 28, 180, 1) +
+        arr(28, 60, 0, .35) + arr(60, 60, 270, .35) + arr(92, 60, 180, 1) +
+        arr(28, 92, 90, .35) + arr(60, 92, 0, .35) + arr(92, 92, 270, .35) +
+        '<circle cx="28" cy="28" r="17" fill="none" stroke="#fff" stroke-width="2.8"/>' +
+        '<rect x="76" y="76" width="32" height="32" rx="9" fill="#fff" opacity=".22"/>';
+    },
+    'spin-match': function (u) {
+      function shape(tx, ty, rot, op, sc) {
+        return '<g transform="translate(' + tx + ' ' + ty + ') rotate(' + rot + ') scale(' + sc + ')" ' +
+          'fill="url(#' + u + ')" opacity="' + op + '">' +
+          '<rect x="-18" y="-18" width="12" height="12" rx="3"/>' +
+          '<rect x="-4" y="-18" width="12" height="12" rx="3"/>' +
+          '<rect x="-18" y="-4" width="12" height="12" rx="3"/>' +
+          '<rect x="-18" y="10" width="12" height="12" rx="3"/></g>';
+      }
+      return shape(36, 40, 0, 1, 1) + shape(86, 40, 90, .95, 1) +
+        shape(36, 90, 180, .5, .8) + shape(86, 90, 270, .5, .8) +
+        '<path d="M58 40 a14 14 0 0 1 12 0" stroke="#fff" stroke-width="2.6" fill="none" opacity=".85"/>' +
+        '<path d="M66 34 l6 5 -7 4z" fill="#fff" opacity=".85"/>';
+    },
+    'scales': function (u) {
+      return '<path d="M60 16 L60 96 M28 96 L92 96" stroke="url(#' + u + ')" stroke-width="7" ' +
+        'stroke-linecap="round"/>' +
+        '<path d="M22 34 L98 34" stroke="url(#' + u + ')" stroke-width="6" stroke-linecap="round"/>' +
+        '<path d="M22 34 L14 52 L30 52 Z" fill="#ff9f43"/>' +
+        '<path d="M98 34 L90 52 L106 52 Z" fill="#54a0ff"/>' +
+        '<circle cx="60" cy="16" r="7" fill="#fff" opacity=".9"/>' +
+        '<circle cx="22" cy="34" r="4.5" fill="#fff" opacity=".8"/>' +
+        '<circle cx="98" cy="34" r="4.5" fill="#fff" opacity=".8"/>';
     }
   };
 

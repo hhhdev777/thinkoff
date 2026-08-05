@@ -112,6 +112,91 @@ for (var s = 0; s < 300; s++) {
 
   var ot = G.get('odd-tile').build(rngFrom(seed), lvl);
   ok(ot.odd >= 0 && ot.odd < ot.size * ot.size, 'odd-tile: odd index out of range @' + seed);
+
+  /* twin-tiles: exactly one duplicated pattern, nothing else repeats */
+  var tw = G.get('twin-tiles').build(rngFrom(seed), lvl);
+  ok(tw.cells.length === tw.size * tw.size, 'twin-tiles: wrong cell count @' + seed);
+  ok(tw.pair.length === 2, 'twin-tiles: ' + tw.pair.length + ' tiles matched the twin @' + seed);
+  ok(tw.cells[tw.pair[0]] === tw.cells[tw.pair[1]], 'twin-tiles: the pair does not match @' + seed);
+  var counts = {}, dupes = 0;
+  tw.cells.forEach(function (v) { counts[v] = (counts[v] || 0) + 1; });
+  Object.keys(counts).forEach(function (k) { if (counts[k] > 1) dupes++; });
+  ok(dupes === 1, 'twin-tiles: ' + dupes + ' duplicate groups, expected exactly 1 @' + seed);
+  ok(counts[tw.twin] === 2, 'twin-tiles: the twin appears ' + counts[tw.twin] + ' times @' + seed);
+
+  /* ink-test: the word must never name its own ink, or there is no conflict */
+  var ink = G.get('ink-test').build(rngFrom(seed), lvl);
+  ok(ink.word !== ink.ink, 'ink-test: word matches its ink, no interference @' + seed);
+  ok(ink.opts[ink.answer] === ink.ink, 'ink-test: answer is not the ink @' + seed);
+  ok(ink.opts.indexOf(ink.word) >= 0, 'ink-test: the trap option is missing @' + seed);
+  ok(new Set(ink.opts).size === ink.opts.length, 'ink-test: duplicate swatch @' + seed);
+
+  /* series: the answer really continues the rule, options are distinct */
+  var se = G.get('series').build(rngFrom(seed), lvl);
+  ok(se.shown.length === 4, 'series: expected 4 shown numbers @' + seed);
+  ok(se.opts[se.correct] === se.answer, 'series: correct index points elsewhere @' + seed);
+  ok(new Set(se.opts).size === 4, 'series: duplicate options @' + seed);
+  ok(se.opts.every(function (v) { return v > 0; }), 'series: a non-positive option @' + seed);
+  (function () {
+    var s = se.shown, next;
+    if (se.kind === 'add') next = s[3] + (s[1] - s[0]);
+    /* alt steps s1,s2,s1,s2… so the step leaving the 4th term is the 2nd delta */
+    else if (se.kind === 'alt') next = s[3] + (s[2] - s[1]);
+    else if (se.kind === 'mul') next = s[3] * (s[1] / s[0]);
+    else next = s[3] + s[2];
+    ok(next === se.answer, 'series: ' + se.kind + ' answer ' + se.answer + ' breaks the rule (want ' + next + ') @' + seed);
+  })();
+
+  /* arrow-hop: the trail must actually land on the answer, on the board */
+  var ah = G.get('arrow-hop').build(rngFrom(seed), lvl);
+  ok(ah.dirs.length === ah.size * ah.size, 'arrow-hop: wrong arrow count @' + seed);
+  (function () {
+    var DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    var cur = ah.start, n = ah.size, inside = true;
+    for (var h = 0; h < ah.hops; h++) {
+      var dv = DIRS[ah.dirs[cur]];
+      var x = (cur % n) + dv[0], y = Math.floor(cur / n) + dv[1];
+      if (x < 0 || x >= n || y < 0 || y >= n) { inside = false; break; }
+      cur = y * n + x;
+    }
+    ok(inside, 'arrow-hop: the trail walks off the board @' + seed);
+    ok(cur === ah.answer, 'arrow-hop: trail ends at ' + cur + ', answer says ' + ah.answer + ' @' + seed);
+    ok(ah.answer !== ah.start, 'arrow-hop: you land where you started @' + seed);
+  })();
+
+  /* spin-match: the answer is a rotation, and no wrong option is one too */
+  var sp = G.get('spin-match').build(rngFrom(seed), lvl);
+  (function () {
+    var n = sp.n, rots = [sp.cells], i, x, y, o;
+    for (i = 0; i < 3; i++) {
+      o = [];
+      for (y = 0; y < n; y++) for (x = 0; x < n; x++) o.push(rots[i][(n - 1 - x) * n + y]);
+      rots.push(o);
+    }
+    var keys = rots.map(function (v) { return v.join(''); });
+    ok(keys.indexOf(sp.opts[sp.answer].join('')) >= 0, 'spin-match: answer is not a rotation @' + seed);
+    ok(sp.opts[sp.answer].join('') !== sp.cells.join(''), 'spin-match: answer is the untouched shape @' + seed);
+    var wrongRots = 0;
+    sp.opts.forEach(function (c, i2) { if (i2 !== sp.answer && keys.indexOf(c.join('')) >= 0) wrongRots++; });
+    ok(wrongRots === 0, 'spin-match: ' + wrongRots + ' decoys are also rotations @' + seed);
+    ok(new Set(sp.opts.map(function (c) { return c.join(''); })).size === 4,
+       'spin-match: duplicate options @' + seed);
+  })();
+
+  /* scales: both clues must balance, and the answer must really be extreme */
+  var sc = G.get('scales').build(rngFrom(seed), lvl);
+  (function () {
+    var w = sc.weights;
+    sc.clues.forEach(function (cl, i2) {
+      ok(cl.l.n * w[cl.l.sym] === cl.rr.n * w[cl.rr.sym],
+         'scales: clue ' + i2 + ' does not balance @' + seed);
+    });
+    ok(w[0] !== w[1] && w[1] !== w[2] && w[0] !== w[2], 'scales: tied weights @' + seed);
+    var pick = sc.opts[sc.answer];
+    var extreme = sc.heavy ? Math.max(w[0], w[1], w[2]) : Math.min(w[0], w[1], w[2]);
+    ok(w[pick] === extreme, 'scales: answer is not the ' + (sc.heavy ? 'heaviest' : 'lightest') + ' @' + seed);
+    ok(new Set(sc.opts).size === 3, 'scales: duplicate symbol option @' + seed);
+  })();
 }
 
 /* ---- 3. render + solve every game (catches DOM-time crashes) ---- */
@@ -143,6 +228,32 @@ function playThrough(id, lvl) {
     list.children[(data.liar + 1) % data.cast.length].onclick();
     ok(missed === 1, id + ': accusing an honest speaker did not miss');
     list.children[data.liar].onclick();
+  } else if (id === 'twin-tiles') {
+    /* a non-matching pair must cost time, not end the puzzle */
+    var other = 0;
+    while (data.pair.indexOf(other) >= 0) other++;
+    board.children[data.pair[0]].onclick();
+    board.children[other].onclick();
+    ok(missed === 1, id + ': a mismatched pair did not miss');
+    board.children[data.pair[0]].onclick();
+    board.children[data.pair[1]].onclick();
+  } else if (id === 'ink-test' || id === 'spin-match' || id === 'series') {
+    /* series stores the answer *value* in .answer and its slot in .correct --
+       every other option game uses .answer as the slot */
+    var slot = (id === 'series') ? data.correct : data.answer;
+    var row = board.children[1];
+    row.children[(slot + 1) % row.children.length].onclick();
+    ok(missed === 1, id + ': a wrong option did not miss');
+    row.children[slot].onclick();
+  } else if (id === 'arrow-hop') {
+    board.children[(data.answer + 1) % data.dirs.length].onclick();
+    ok(missed === 1, id + ': landing on the wrong cell did not miss');
+    board.children[data.answer].onclick();
+  } else if (id === 'scales') {
+    var opts = board.children[1];
+    opts.children[(data.answer + 1) % 3].onclick();
+    ok(missed === 1, id + ': the wrong shape did not miss');
+    opts.children[data.answer].onclick();
   }
   ok(solved === 1, id + ' lvl' + lvl + ': solve fired ' + solved + ' times');
 }
