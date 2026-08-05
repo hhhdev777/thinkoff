@@ -1,29 +1,36 @@
 /* The wire.
+
    One WebSocket to the Thinkoff server, an event bus on top, and a reconnect
-   loop that re-sends `hello` with the stored token so a refresh mid-match walks
-   straight back into the same seat (the server holds it open for 25s). */
+   loop that re-sends `hello` with the stored session token so a refresh
+   mid-match walks straight back into the same seat (the server holds it open
+   for 25s).
+
+   The token is a *convenience*, not the account. The account is a username and
+   password held on the server, so clearing this browser, switching device or
+   reinstalling costs nothing but a sign-in. */
 (function (T) {
   'use strict';
 
   /* Identity slots.
 
-     An account is remembered by a token in localStorage, and localStorage is
+     A session is remembered by a token in localStorage, and localStorage is
      shared by every tab on an origin -- so two tabs are the same player, which
      makes testing a duel on one machine impossible. `?p=<slot>` picks a
      different storage key, so localhost:8080/?p=2 is a second, independent
-     player in the same browser. No slot means the default account. */
+     player in the same browser. No slot means the default session. */
   var SLOT = (function () {
     var m = /[?&]p=([\w-]{1,12})/.exec(location.search || '');
     return m ? m[1] : '';
   })();
   var TOKEN_KEY = 'thinkoff.token' + (SLOT ? '.' + SLOT : '');
+  var NAME_KEY = 'thinkoff.lastname' + (SLOT ? '.' + SLOT : '');
   var listeners = {};
   var ws = null;
-  var status = 'offline';          // offline | connecting | online
+  var status = 'offline';          // offline | connecting | online | anon | nofile
   var queue = [];
   var attempts = 0;
   var retryTimer = 0;
-  var pendingName = null;
+  var pending = null;              // a register/login waiting for the socket
 
   function url() {
     var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -48,9 +55,13 @@
     (listeners['*'] || []).slice().forEach(function (fn) { fn(type, data); });
   }
 
-  function token() { try { return localStorage.getItem(TOKEN_KEY); } catch (e) { return null; } }
-  function setToken(t) { try { localStorage.setItem(TOKEN_KEY, t); } catch (e) {} }
-  function clearToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) {} }
+  function ls(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
+
+  function token() { return ls(TOKEN_KEY); }
+  function setToken(t) { lsSet(TOKEN_KEY, t); }
+  function clearToken() { lsDel(TOKEN_KEY); }
 
   function setStatus(s) {
     if (status === s) return;
@@ -58,12 +69,11 @@
     emit('status', s);
   }
 
-  function connect(name) {
-    if (name) pendingName = name;
+  function connect() {
     var u = url();
     if (!u) { setStatus('nofile'); return; }
     if (ws && (ws.readyState === 0 || ws.readyState === 1)) {
-      if (ws.readyState === 1) hello();
+      if (ws.readyState === 1) greet();
       return;
     }
     setStatus('connecting');
@@ -71,7 +81,7 @@
 
     ws.onopen = function () {
       attempts = 0;
-      hello();
+      greet();
       while (queue.length) ws.send(queue.shift());
     };
     ws.onmessage = function (ev) {
@@ -79,39 +89,60 @@
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       if (msg.t === 'welcome') {
         if (msg.me && msg.me.token) setToken(msg.me.token);
-        pendingName = null;
+        if (msg.me && msg.me.name) lsSet(NAME_KEY, msg.me.name);
+        pending = null;
         setStatus('online');
       }
-      if (msg.t === 'error' && /name/i.test(msg.message || '')) pendingName = null;
+      if (msg.t === 'token' && msg.token) setToken(msg.token);   // password change
+      if (msg.t === 'error') {
+        /* a rejected sign-in must not be retried on a loop with the same
+           credentials -- the screen asks again instead */
+        if (pending) { pending = null; if (!token()) setStatus('anon'); }
+      }
       emit(msg.t, msg);
     };
     ws.onclose = function () { ws = null; setStatus('offline'); retry(); };
     ws.onerror = function () { try { ws.close(); } catch (e) {} };
   }
 
-  function hello() {
+  function greet() {
+    if (pending) { rawSend(pending); return; }
     var t = token();
-    if (!t && !pendingName) { setStatus('anon'); return; }
-    send({ t: 'hello', token: t, name: pendingName });
+    if (!t) { setStatus('anon'); return; }
+    rawSend({ t: 'hello', token: t });
   }
 
   function retry() {
     if (retryTimer) return;
-    if (!token() && !pendingName) return;              // nothing to sign in as
+    if (!token() && !pending) return;              // nothing to sign in as
     attempts++;
     var wait = Math.min(8000, 400 * Math.pow(1.7, Math.min(attempts, 7)));
     retryTimer = setTimeout(function () { retryTimer = 0; connect(); }, wait);
   }
 
-  function send(obj) {
+  function rawSend(obj) {
     var raw = JSON.stringify(obj);
     if (ws && ws.readyState === 1) ws.send(raw);
     else { queue.push(raw); if (queue.length > 40) queue.shift(); connect(); }
   }
+  function send(obj) { rawSend(obj); }
+
+  /* register / login are the only two ways into an account. The credentials
+     sit in `pending` and connect() sends them -- straight away if the socket
+     is already up, on `open` if it is not. Sending here as well would submit
+     the form twice and the second one comes back "Already signed in". */
+  function register(name, password) {
+    pending = { t: 'register', name: name, password: password };
+    connect();
+  }
+  function login(name, password) {
+    pending = { t: 'login', name: name, password: password };
+    connect();
+  }
 
   function signOut() {
     clearToken();
-    pendingName = null;
+    pending = null;
     if (ws) { try { ws.close(); } catch (e) {} }
     ws = null;
     setStatus('anon');
@@ -124,7 +155,9 @@
 
   T.net = {
     connect: connect, send: send, on: on, off: off, signOut: signOut,
+    register: register, login: login,
     hasToken: function () { return !!token(); },
+    lastName: function () { return ls(NAME_KEY) || ''; },
     status: function () { return status; },
     available: function () { return !!url(); },
     slot: function () { return SLOT; },

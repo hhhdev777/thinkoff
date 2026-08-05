@@ -8,6 +8,9 @@ over a hand-rolled WebSocket (RFC 6455) on the same port.
     python3 server/thinkoff.py [--port 8080] [--host 0.0.0.0]
 
 Authority lives here on purpose:
+  * an account is a name + password stored here, so a record survives a cleared
+    browser, a new device or a reinstall -- the client holds a session token
+    for convenience and nothing else,
   * puzzle seeds are minted server-side, so every player in a room solves a
     byte-identical board (the client rebuilds it with js/rng.js),
   * the game for each round is chosen here -- coin flip at 2 players,
@@ -19,10 +22,12 @@ Authority lives here on purpose:
 import argparse
 import base64
 import hashlib
+import hmac
 import json
 import os
 import random
 import re
+import secrets
 import socket
 import struct
 import sys
@@ -54,31 +59,55 @@ MAX_ROOM = 8
 SEASON_EPOCH = datetime(2026, 1, 5, tzinfo=timezone.utc)   # a Monday
 SEASON_DAYS = 28
 
-# Mirror of js/store.js CATALOG -- the server owns unlock gating so a patched
-# client cannot pick a game it has not earned.
+PBKDF_ITERS = 120000         # ~50ms a login on a small box; cheap enough, slow enough
+MIN_PASSWORD = 6
+ANNOUNCE_MAX = 280           # characters in one announcement
+ANNOUNCE_KEEP = 60           # how many are retained before the oldest is dropped
+ANNOUNCE_SHOW = 8            # how many an inbox shows at once
+# Who may write announcements. Set THINKOFF_OWNER to a username to pin it;
+# otherwise the first account ever created owns the megaphone.
+OWNER_NAME = (os.environ.get("THINKOFF_OWNER") or "").strip()
+
+# Mirror of js/games.js -- the server owns unlock gating so a patched client
+# cannot pick a game it has not earned. Games must stay in ascending unlock
+# order; test/server_test.py fails the build if they drift out of it.
 CATALOG = [
     {"id": "odd-tile",     "kind": "game",  "wins": 0},
     {"id": "sum-pair",     "kind": "game",  "wins": 0},
     {"id": "order-up",     "kind": "game",  "wins": 0},
     {"id": "twin-tiles",   "kind": "game",  "wins": 0},
+    {"id": "count-up",     "kind": "game",  "wins": 2},
     {"id": "next-glyph",   "kind": "game",  "wins": 3},
+    {"id": "spot-diff",    "kind": "game",  "wins": 4},
     {"id": "ink-test",     "kind": "game",  "wins": 5},
+    {"id": "quick-math",   "kind": "game",  "wins": 6},
     {"id": "series",       "kind": "game",  "wins": 8},
     {"id": "mirror-match", "kind": "game",  "wins": 10},
+    {"id": "grid-ref",     "kind": "game",  "wins": 12},
+    {"id": "odd-one",      "kind": "game",  "wins": 14},
     {"id": "arrow-hop",    "kind": "game",  "wins": 15},
+    {"id": "set-match",    "kind": "game",  "wins": 18},
     {"id": "spin-match",   "kind": "game",  "wins": 20},
+    {"id": "clock-read",   "kind": "game",  "wins": 22},
     {"id": "truth-grid",   "kind": "game",  "wins": 25},
+    {"id": "fractions",    "kind": "game",  "wins": 28},
+    {"id": "flash-grid",   "kind": "game",  "wins": 30},
     {"id": "scales",       "kind": "game",  "wins": 35},
+    {"id": "cipher",       "kind": "game",  "wins": 40},
+    {"id": "anagram",      "kind": "game",  "wins": 45},
+    {"id": "logic-chain",  "kind": "game",  "wins": 55},
 
-    {"id": "title-rookie",    "kind": "title", "wins": 1,  "name": "Rookie",      "icon": "\U0001F397"},
-    {"id": "title-duelist",   "kind": "title", "wins": 10, "name": "Duelist",     "icon": "⚔️"},
-    {"id": "title-tactician", "kind": "title", "wins": 30, "name": "Tactician",   "icon": "\U0001F9E0"},
-    {"id": "title-gm",        "kind": "title", "wins": 75, "name": "Grandmaster", "icon": "\U0001F451"},
+    {"id": "title-rookie",    "kind": "title", "wins": 1,   "name": "Rookie",      "icon": "\U0001F397"},
+    {"id": "title-duelist",   "kind": "title", "wins": 10,  "name": "Duelist",     "icon": "⚔️"},
+    {"id": "title-tactician", "kind": "title", "wins": 30,  "name": "Tactician",   "icon": "\U0001F9E0"},
+    {"id": "title-gm",        "kind": "title", "wins": 75,  "name": "Grandmaster", "icon": "\U0001F451"},
+    {"id": "title-legend",    "kind": "title", "wins": 150, "name": "Legend",      "icon": "\U0001F31F"},
 
     {"id": "theme-ember", "kind": "theme", "wins": 5,  "name": "Ember", "icon": "\U0001F525", "value": "ember"},
     {"id": "theme-neon",  "kind": "theme", "wins": 15, "name": "Neon",  "icon": "\U0001F49C", "value": "neon"},
     {"id": "theme-aqua",  "kind": "theme", "wins": 25, "name": "Aqua",  "icon": "\U0001F30A", "value": "aqua"},
     {"id": "theme-mono",  "kind": "theme", "wins": 40, "name": "Mono",  "icon": "\U0001F311", "value": "mono"},
+    {"id": "theme-sand",  "kind": "theme", "wins": 60, "name": "Sand",  "icon": "\U0001F3DC", "value": "sand"},
 
     {"id": "sigil", "kind": "limited", "seasonWins": 15, "name": "Season Sigil", "icon": "\U0001F537"},
     {"id": "crown", "kind": "limited", "seasonWins": 40, "name": "Season Crown", "icon": "\U0001F3C6"},
@@ -123,13 +152,35 @@ def day_key(dt=None):
 # --------------------------------------------------------------------------
 # persistence
 # --------------------------------------------------------------------------
+def hash_password(password, salt=None, iters=PBKDF_ITERS):
+    """PBKDF2-HMAC-SHA256. Stdlib only, and slow enough that a stolen data.json
+    is not a stolen password."""
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
+                             bytes.fromhex(salt), iters)
+    return {"salt": salt, "hash": dk.hex(), "iters": iters}
+
+
+def check_password(rec, password):
+    if not rec or not isinstance(rec, dict) or not password:
+        return False
+    try:
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
+                                 bytes.fromhex(rec["salt"]),
+                                 int(rec.get("iters", PBKDF_ITERS)))
+    except (KeyError, ValueError):
+        return False
+    return hmac.compare_digest(dk.hex(), rec.get("hash", ""))
+
+
 class Database:
     """A JSON file behind a lock. Small enough that rewriting it is fine."""
 
     def __init__(self, path):
         self.path = path
         self.lock = threading.RLock()
-        self.data = {"players": {}, "codes": {}, "version": 2}
+        self.data = {"players": {}, "codes": {}, "names": {},
+                     "announcements": [], "version": 3}
         self._dirty = False
         self.load()
 
@@ -140,8 +191,12 @@ class Database:
             if isinstance(loaded, dict) and "players" in loaded:
                 self.data = loaded
                 self.data.setdefault("codes", {})
+                self.data.setdefault("names", {})
+                self.data.setdefault("announcements", [])
+                self.data["version"] = 3
                 for pid, p in self.data["players"].items():
                     self.data["codes"][p["code"]] = pid
+                    self.data["names"][p["name"].lower()] = pid
         except (IOError, ValueError):
             pass
 
@@ -166,7 +221,7 @@ class Database:
             if code not in self.data["codes"]:
                 return code
 
-    def create_player(self, name):
+    def create_player(self, name, password=None):
         with self.lock:
             pid = uuid.uuid4().hex[:12]
             code = self.new_code()
@@ -174,7 +229,9 @@ class Database:
                 "id": pid,
                 "name": name,
                 "code": code,
-                "token": uuid.uuid4().hex,
+                "token": secrets.token_hex(24),
+                "pw": hash_password(password) if password else None,
+                "owner": not self.data["players"],   # the founder holds the megaphone
                 "avatar": random.randint(0, 9999),
                 "wins": 0, "losses": 0, "duels": 0, "forfeits": 0,
                 "rounds": 0, "roundWins": 0,
@@ -184,10 +241,12 @@ class Database:
                 "limited": {},
                 "theme": "core", "title": None,
                 "friends": [], "requests": [], "sent": [],
+                "seenAnn": [],
                 "created": now_ms(), "lastSeen": now_ms(),
             }
             self.data["players"][pid] = player
             self.data["codes"][code] = pid
+            self.data["names"][name.lower()] = pid
             self._dirty = True
             self.save()
             return player
@@ -200,11 +259,33 @@ class Database:
         pid = self.data["codes"].get((code or "").strip().upper())
         return self.by_id(pid) if pid else None
 
+    def by_name(self, name):
+        pid = self.data["names"].get((name or "").strip().lower())
+        return self.by_id(pid) if pid else None
+
     def by_token(self, token):
+        if not token:
+            return None
         for p in self.data["players"].values():
-            if p.get("token") == token:
+            if p.get("token") and hmac.compare_digest(p["token"], token):
                 return self.sync(p)
         return None
+
+    def rename(self, p, name):
+        with self.lock:
+            self.data["names"].pop(p["name"].lower(), None)
+            p["name"] = name
+            self.data["names"][name.lower()] = p["id"]
+            self.save()
+
+    def set_password(self, p, password):
+        """A new password mints a new session token: every other device is
+        signed out, which is the point of changing it."""
+        with self.lock:
+            p["pw"] = hash_password(password)
+            p["token"] = secrets.token_hex(24)
+            self.save()
+            return p["token"]
 
     def sync(self, p):
         """Roll the weekly / seasonal buckets over lazily."""
@@ -216,14 +297,80 @@ class Database:
         p.setdefault("friends", [])
         p.setdefault("requests", [])
         p.setdefault("sent", [])
+        p.setdefault("seenAnn", [])
         p.setdefault("avatar", 0)
+        p.setdefault("pw", None)
         return p
 
     def all_players(self):
         return [self.sync(p) for p in self.data["players"].values()]
 
+    # -- announcements ----------------------------------------------------
+    def add_announcement(self, item):
+        with self.lock:
+            self.data["announcements"].append(item)
+            if len(self.data["announcements"]) > ANNOUNCE_KEEP:
+                del self.data["announcements"][:-ANNOUNCE_KEEP]
+            self.save()
+            return item
+
+    def announcements(self):
+        return self.data.setdefault("announcements", [])
+
 
 DB = Database(DATA_FILE)
+
+
+# --------------------------------------------------------------------------
+# the megaphone: exactly one account may write announcements
+# --------------------------------------------------------------------------
+def owner_id():
+    """THINKOFF_OWNER pins it to a username. Failing that it is whoever carries
+    the `owner` flag, and failing *that* the oldest account -- so a record
+    restored from a backup that predates the flag still has an owner."""
+    if OWNER_NAME:
+        p = DB.by_name(OWNER_NAME)
+        if p:
+            return p["id"]
+    flagged = [p for p in DB.data["players"].values() if p.get("owner")]
+    if flagged:
+        return min(flagged, key=lambda p: p.get("created", 0))["id"]
+    players = list(DB.data["players"].values())
+    if players:
+        return min(players, key=lambda p: p.get("created", 0))["id"]
+    return None
+
+
+def is_owner(p):
+    return bool(p) and p["id"] == owner_id()
+
+
+def inbox(p):
+    """Announcements this account should see: every public one plus the ones
+    addressed to it, newest first, minus anything already dismissed."""
+    seen = set(p.get("seenAnn", []))
+    out = []
+    for a in reversed(DB.announcements()):
+        if a["id"] in seen:
+            continue
+        if a["scope"] == "all" or a.get("to") == p["id"]:
+            out.append(a)
+        if len(out) >= ANNOUNCE_SHOW:
+            break
+    return out
+
+
+def announcement_log():
+    """The owner's own view: everything still on file, newest first, with the
+    recipient resolved to a name."""
+    out = []
+    for a in reversed(DB.announcements()):
+        row = dict(a)
+        if a.get("to"):
+            t = DB.by_id(a["to"])
+            row["toName"] = t["name"] if t else "(deleted account)"
+        out.append(row)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -316,29 +463,53 @@ def public_player(p, viewer=None):
             "unlocked": sorted(owned_ids(p)),
             "games": games_for(p),
             "nextUnlock": next_unlock(p),
+            "owner": is_owner(p),
+            "hasPassword": bool(p.get("pw")),
+            "created": p.get("created", 0),
         })
     return out
 
 
-def boards():
-    players = DB.all_players()
-    wk = week_key()
+BOARD_TOP = 25               # rows a board shows before it falls back to "your row"
 
-    def top(valfn):
+
+def boards(viewer=None):
+    """Four boards, each carrying the viewer's own standing.
+
+    Everybody sees the same top rows; `you` is what makes the board personal --
+    your rank, your value and how many players you are being ranked against, so
+    a player at 200th still has a number to move rather than an empty list."""
+    players = DB.all_players()
+    wk, sk = week_key(), season_key()
+
+    def board(valfn):
         rows = [(p, valfn(p)) for p in players]
         rows = [r for r in rows if r[1] > 0]
         rows.sort(key=lambda r: (-r[1], r[0]["name"].lower()))
-        return [{"id": p["id"], "name": p["name"], "avatar": p.get("avatar", 0),
-                 "title": p.get("title"), "value": v} for p, v in rows[:20]]
+        top = [{"id": p["id"], "name": p["name"], "avatar": p.get("avatar", 0),
+                "title": p.get("title"), "value": v, "rank": i + 1}
+               for i, (p, v) in enumerate(rows[:BOARD_TOP])]
+        you = None
+        if viewer:
+            mine = valfn(viewer)
+            rank = next((i + 1 for i, (p, _) in enumerate(rows) if p["id"] == viewer["id"]), None)
+            you = {"id": viewer["id"], "name": viewer["name"],
+                   "avatar": viewer.get("avatar", 0), "title": viewer.get("title"),
+                   "value": mine, "rank": rank, "ranked": len(rows),
+                   "inTop": any(r["id"] == viewer["id"] for r in top)}
+        return {"rows": top, "you": you, "ranked": len(rows)}
 
     return {
-        "alltime": top(lambda p: p["wins"]),
-        "weekly": top(lambda p: p["week"]["wins"] if p["week"]["key"] == wk else 0),
-        "streak": top(lambda p: p["bestStreak"]),
-        "season": top(lambda p: p["season"]["wins"] if p["season"]["key"] == season_key() else 0),
-        "seasonKey": season_key(),
+        "alltime": board(lambda p: p["wins"]),
+        "weekly": board(lambda p: p["week"]["wins"] if p["week"]["key"] == wk else 0),
+        "streak": board(lambda p: p["bestStreak"]),
+        "season": board(lambda p: p["season"]["wins"] if p["season"]["key"] == sk else 0),
+        "seasonKey": sk,
         "weekKey": wk,
         "daysLeft": season_days_left(),
+        "players": len(players),
+        "online": len(HUB.online_ids()),
+        "top": BOARD_TOP,
     }
 
 
@@ -955,11 +1126,15 @@ class Hub:
                 self.send_to(fid, {"t": "friends", "friends": friends_view(f)})
 
     def broadcast_boards(self):
-        payload = {"t": "boards", "boards": boards()}
+        """Each board carries the recipient's own rank, so this is built per
+        player rather than once. Fine at this scale, and it means a win moves
+        everybody's position on screen the moment it lands."""
         with self.lock:
             pids = list(self.by_pid.keys())
         for pid in pids:
-            self.send_to(pid, payload)
+            p = DB.by_id(pid)
+            if p:
+                self.send_to(pid, {"t": "boards", "boards": boards(p)})
 
 
 HUB = Hub()
@@ -1002,6 +1177,55 @@ def friends_view(p):
 # --------------------------------------------------------------------------
 NAME_RE = re.compile(r"^[\w \-'.]{2,16}$", re.UNICODE)
 
+# A password guess is cheap for an attacker and expensive for us, so failures
+# are counted per account name and the door shuts for a minute after six.
+THROTTLE = {}
+THROTTLE_LOCK = threading.Lock()
+THROTTLE_MAX = 6
+THROTTLE_WINDOW = 60.0
+
+
+def throttle_check(key):
+    with THROTTLE_LOCK:
+        rec = THROTTLE.get(key)
+        if not rec:
+            return
+        fails, until = rec
+        if fails >= THROTTLE_MAX and time.time() < until:
+            raise ValueError("Too many attempts — wait a minute and try again")
+
+
+def throttle_fail(key):
+    with THROTTLE_LOCK:
+        fails, until = THROTTLE.get(key, (0, 0.0))
+        if time.time() >= until:
+            fails = 0
+        THROTTLE[key] = (fails + 1, time.time() + THROTTLE_WINDOW)
+
+
+def throttle_clear(key):
+    with THROTTLE_LOCK:
+        THROTTLE.pop(key, None)
+
+
+def check_name(name, exclude=None):
+    name = (name or "").strip()
+    if not NAME_RE.match(name):
+        raise ValueError("Usernames are 2–16 letters, numbers, spaces or - . _")
+    other = DB.by_name(name)
+    if other and other["id"] != exclude:
+        raise ValueError("That username is taken")
+    return name
+
+
+def check_new_password(password):
+    password = password or ""
+    if len(password) < MIN_PASSWORD:
+        raise ValueError("Passwords need at least %d characters" % MIN_PASSWORD)
+    if len(password) > 200:
+        raise ValueError("That password is too long")
+    return password
+
 
 class Session:
     """Per-connection protocol state."""
@@ -1030,12 +1254,14 @@ class Session:
         return None
 
     # ---------------------------------------------------------------- entry
+    OPEN = ("hello", "register", "login")     # the only messages a stranger may send
+
     def handle(self, msg):
         kind = msg.get("t")
         ref = msg.get("ref")
         try:
-            if kind == "hello":
-                return self.hello(msg)
+            if kind in self.OPEN:
+                return getattr(self, str(kind))(msg)
             if not self.player:
                 return self.error("Sign in first", ref)
             fn = getattr(self, "do_" + str(kind).replace(".", "_"), None)
@@ -1048,38 +1274,71 @@ class Session:
             log("handler %s failed: %r" % (kind, exc))
             self.error("Server hiccup", ref)
 
-    def hello(self, msg):
-        token = msg.get("token")
-        name = (msg.get("name") or "").strip()
-        player = DB.by_token(token) if token else None
-        if not player:
-            if not NAME_RE.match(name):
-                return self.error("Pick a name (2-16 letters)", msg.get("ref"))
-            if any(p["name"].lower() == name.lower() for p in DB.all_players()):
-                return self.error("That name is taken", msg.get("ref"))
-            player = DB.create_player(name)
+    # ------------------------------------------------------------------ auth
+    def enter(self, player):
+        """Everything a freshly signed-in connection needs, in one place."""
         player["lastSeen"] = now_ms()
         DB.save()
         self.player = player
         HUB.attach(self.conn, player["id"])
         self.reply({"t": "welcome", "me": public_player(player, player),
-                    "catalog": CATALOG, "seasonDaysLeft": season_days_left()})
+                    "catalog": CATALOG, "seasonDaysLeft": season_days_left(),
+                    "minPassword": MIN_PASSWORD})
         self.reply({"t": "friends", "friends": friends_view(player)})
-        self.reply({"t": "boards", "boards": boards()})
+        self.reply({"t": "boards", "boards": boards(player)})
+        self.reply({"t": "announcements", "inbox": inbox(player)})
         room = self.room()
         if room:
             room.reconnect(self.pid)
 
+    def hello(self, msg):
+        """Resume a session from the token the client kept. No token, no entry:
+        an account is a name and a password now, and this is only the shortcut
+        that keeps a refresh from asking for them again."""
+        player = DB.by_token(msg.get("token"))
+        if not player:
+            return self.error("Session expired — sign in again", msg.get("ref"))
+        self.enter(player)
+
+    def register(self, msg):
+        if self.player:
+            raise ValueError("Already signed in")
+        name = check_name(msg.get("name"))
+        password = check_new_password(msg.get("password"))
+        self.enter(DB.create_player(name, password))
+
+    def login(self, msg):
+        if self.player:
+            raise ValueError("Already signed in")
+        name = (msg.get("name") or "").strip()
+        key = name.lower()
+        throttle_check(key)
+        player = DB.by_name(name)
+        if not player or not player.get("pw"):
+            throttle_fail(key)
+            # A nameless account is one from before passwords existed; it can
+            # only come back through its stored token, then claim a password.
+            raise ValueError("No account with that name and password")
+        if not check_password(player["pw"], msg.get("password")):
+            throttle_fail(key)
+            raise ValueError("No account with that name and password")
+        throttle_clear(key)
+        self.enter(player)
+
+    def do_password_set(self, msg):
+        """Set or change the password. An account that already has one must
+        prove it; a legacy account resumed by token is claiming one."""
+        if self.player.get("pw") and not check_password(self.player["pw"], msg.get("current")):
+            throttle_fail(self.player["name"].lower())
+            raise ValueError("That is not your current password")
+        token = DB.set_password(self.player, check_new_password(msg.get("next")))
+        self.reply({"t": "token", "token": token})
+        self.reply({"t": "profile", "me": public_player(self.player, self.player)})
+        self.reply({"t": "toast", "message": "Password saved"})
+
     # ---------------------------------------------------------------- profile
     def do_rename(self, msg):
-        name = (msg.get("name") or "").strip()
-        if not NAME_RE.match(name):
-            raise ValueError("Pick a name (2-16 letters)")
-        if any(p["name"].lower() == name.lower() and p["id"] != self.pid
-               for p in DB.all_players()):
-            raise ValueError("That name is taken")
-        self.player["name"] = name
-        DB.save()
+        DB.rename(self.player, check_name(msg.get("name"), exclude=self.pid))
         self.reply({"t": "profile", "me": public_player(self.player, self.player)})
         HUB.notify_friends(self.pid)
 
@@ -1105,13 +1364,104 @@ class Session:
         self.reply({"t": "profile", "me": public_player(self.player, self.player)})
 
     def do_boards_get(self, msg):
-        self.reply({"t": "boards", "boards": boards()})
+        self.reply({"t": "boards", "boards": boards(self.player)})
 
     def do_profile_get(self, msg):
         p = DB.by_id(msg.get("id"))
         if not p:
             raise ValueError("No such player")
         self.reply({"t": "profile.card", "player": public_player(p)})
+
+    # ---------------------------------------------------------- announcements
+    def do_announce_get(self, msg):
+        self.reply({"t": "announcements", "inbox": inbox(self.player)})
+        if is_owner(self.player):
+            self.reply({"t": "announce.log", "log": announcement_log(),
+                        "players": self.directory()})
+
+    def do_announce_dismiss(self, msg):
+        aid = msg.get("id")
+        seen = self.player.setdefault("seenAnn", [])
+        if aid and aid not in seen:
+            seen.append(aid)
+            del seen[:-200]
+            DB.save()
+        self.reply({"t": "announcements", "inbox": inbox(self.player)})
+
+    def do_announce_send(self, msg):
+        """Owner only. Either everyone playing, or one named account."""
+        if not is_owner(self.player):
+            raise ValueError("Only the owner can post announcements")
+        text = (msg.get("text") or "").strip()
+        if not text:
+            raise ValueError("Write something first")
+        if len(text) > ANNOUNCE_MAX:
+            raise ValueError("Announcements are %d characters or fewer" % ANNOUNCE_MAX)
+        scope = "direct" if msg.get("scope") == "direct" else "all"
+        target = None
+        if scope == "direct":
+            target = DB.by_id(msg.get("to")) or DB.by_code(msg.get("to") or "") \
+                or DB.by_name(msg.get("to") or "")
+            if not target:
+                raise ValueError("No such player")
+
+        item = {
+            "id": "a" + uuid.uuid4().hex[:10],
+            "text": text,
+            "scope": scope,
+            "to": target["id"] if target else None,
+            "from": self.pid,
+            "fromName": self.player["name"],
+            "avatar": self.player.get("avatar", 0),
+            "created": now_ms(),
+        }
+        DB.add_announcement(item)
+
+        if scope == "all":
+            for pid in list(HUB.online_ids()):
+                p = DB.by_id(pid)
+                if p:
+                    HUB.send_to(pid, {"t": "announcements", "inbox": inbox(p)})
+                    if pid != self.pid:
+                        HUB.send_to(pid, {"t": "toast", "message": "📣 " + text[:80]})
+            self.reply({"t": "toast", "message": "Posted to everyone"})
+        else:
+            HUB.send_to(target["id"], {"t": "announcements", "inbox": inbox(target)})
+            HUB.send_to(target["id"], {"t": "toast",
+                                       "message": "📣 Message from %s" % self.player["name"]})
+            self.reply({"t": "toast", "message": "Sent to " + target["name"]})
+        self.reply({"t": "announce.log", "log": announcement_log(),
+                    "players": self.directory()})
+
+    def do_announce_delete(self, msg):
+        if not is_owner(self.player):
+            raise ValueError("Only the owner can remove announcements")
+        aid = msg.get("id")
+        items = DB.announcements()
+        keep = [a for a in items if a["id"] != aid]
+        if len(keep) == len(items):
+            raise ValueError("No such announcement")
+        items[:] = keep
+        DB.save()
+        for pid in list(HUB.online_ids()):
+            p = DB.by_id(pid)
+            if p:
+                HUB.send_to(pid, {"t": "announcements", "inbox": inbox(p)})
+        self.reply({"t": "announce.log", "log": announcement_log(),
+                    "players": self.directory()})
+
+    def directory(self):
+        """The owner's recipient picker: every account, so a private note can
+        reach someone who is not on the friends list."""
+        if not is_owner(self.player):
+            return []
+        online = HUB.online_ids()
+        rows = [{"id": p["id"], "name": p["name"], "avatar": p.get("avatar", 0),
+                 "wins": p["wins"], "code": p["code"], "online": p["id"] in online,
+                 "lastSeen": p.get("lastSeen", 0)}
+                for p in DB.all_players()]
+        rows.sort(key=lambda r: (not r["online"], r["name"].lower()))
+        return rows
 
     # ---------------------------------------------------------------- friends
     def push_friends(self, pid=None):

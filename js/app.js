@@ -31,10 +31,11 @@
   /* ---------------------------------------------------------------- solo */
   screens.solo = function () {
     var today = S.dailyDone();
-    page(bar('Solo', '<span class="pill">practice</span>') +
-      '<div class="card note"><p class="small muted">Solo never touches duel wins, ' +
-      'leaderboards or unlocks. It keeps its own records — nothing here is farmable, ' +
-      'and every game is open so you can learn one before you meet it in a duel.</p></div>' +
+    var played = G.order.filter(function (id) { return S.best(id); }).length;
+    page(bar('Solo', '<span class="pill">practice</span>', 'No account needed · nothing is locked') +
+      '<div class="card note"><p class="small muted">Solo keeps its own records. It never ' +
+      'touches duel wins, the leaderboard or unlocks — so nothing here is farmable, and every ' +
+      'game is open for you to learn before you meet it in a duel.</p></div>' +
 
       '<button class="btn primary big art-btn daily" id="daily">' + A.icon('bolt') +
       '<span><b>Daily challenge</b><span class="sub">' +
@@ -44,17 +45,21 @@
       '<div class="card tight row between"><span class="small muted">Daily streak</span>' +
       '<span class="mono">' + S.all().daily.streak + ' 🔥 · best ' + S.all().daily.best + '</span></div>' +
 
-      '<p class="tiny">Practice — every game, no locks</p>' +
+      U.sectionLabel('Practice — all ' + G.order.length + ' games',
+        '<span class="small muted">' + played + ' tried</span>') +
       '<div class="gamelist">' + G.order.map(function (id) {
         var b = S.best(id);
         return U.gameCard(id, { note: b ? 'best ' + fmt(b) : null });
       }).join('') + '</div>' +
 
-      '<button class="btn ghost" id="online">' + A.icon('globe') + 'Back to online</button>',
+      '<div class="row g8">' +
+      '<button class="btn ghost grow" id="rules">' + A.icon('book') + 'How to play</button>' +
+      '<button class="btn ghost grow" id="online">' + A.icon('globe') + 'Back to online</button></div>',
       'solo');
 
     U.$('[data-back]').onclick = function () { go('online'); };
     U.$('#online').onclick = function () { go('online'); };
+    U.$('#rules').onclick = function () { T.app.rules('solo'); };
     U.$('#daily').onclick = function () { go('daily'); };
     wire('.gcard', function (n) {
       var id = n.dataset.game;
@@ -155,14 +160,29 @@
   /* --------------------------------------------------------------- rules */
   screens.rules = function () {
     function card(h, p) { return '<div class="card"><h3>' + h + '</h3><p class="small muted">' + p + '</p></div>'; }
-    page(bar('How it works') +
+    function step(n, h, p) {
+      return '<div class="stepcard"><span class="n">' + n + '</span>' +
+        '<span class="grow"><b>' + h + '</b><span class="small muted">' + p + '</span></span></div>';
+    }
+    page(bar('How to play', '', 'Everything, in one screen') +
+
+      U.sectionLabel('A match, start to finish') +
+      '<div class="steps">' +
+      step(1, 'Get in a room', 'Start a duel and share the four-character code, join one, or ' +
+        'invite a friend straight from your list. Two to eight players.') +
+      step(2, 'Pick the game', 'At <b>two players</b> you each propose one and a <b>coin flip</b> ' +
+        'decides whose gets played. At <b>three or more</b> the room votes; a tie goes to the coin.') +
+      step(3, 'Solve five puzzles', 'Everyone gets the <b>same boards in the same order</b>, ' +
+        'generated from a seed the server mints. A live rail shows how far everyone else has got.') +
+      step(4, 'Fastest total takes the round', 'Best of three wins the match. A wrong tap never ' +
+        'ends a puzzle — it costs <b>+3s</b>, so everyone finishes the same work and the times compare.') +
+      '</div>' +
+
+      U.sectionLabel('The rules that matter') +
       '<div class="rules">' +
-      card('Choosing the game', 'At <b>two players</b> you each propose a game and a <b>coin flip</b> ' +
-        'picks whose one gets played. At <b>three or more</b> the room <b>votes</b>, most votes wins, ' +
-        'and a tied vote goes to the coin.') +
-      card('Winning a round', 'Everyone solves the <b>same seeded puzzles</b> — identical boards, ' +
-        'identical order, generated from a seed the server mints. Fastest total takes the round. ' +
-        'A wrong tap never ends a puzzle, it costs <b>+3s</b>.') +
+      card('Your account holds everything', 'Wins, streaks, unlocks, friends and your friend code ' +
+        'live on the server against your username. Clear this browser, switch phone or sign in ' +
+        'somewhere else — your record is exactly where you left it.') +
       card('Teams', 'Two squads. The round goes to the side with the lower <b>combined</b> time, so ' +
         'a slow teammate is a real cost and carrying one is a real achievement. Everyone on the ' +
         'winning side banks the win.') +
@@ -170,20 +190,34 @@
         'be handed out, so friends cannot farm each other. A dropped connection gets 25 seconds to ' +
         'come back before it counts.') +
       card('Wins are never spent', 'Every unlock is a threshold on your lifetime wins. Nothing is ever ' +
-        'deducted, so no unlock can be regretted and there is no currency to grind.') +
-      card('Three boards', 'All-time rewards volume, the weekly board resets every Monday, and the ' +
-        'streak board rewards peak form — so a sharp newcomer has something to top on day one.') +
-      card('Solo is its own lane', 'Practice and the daily challenge keep their own records. They ' +
-        'never touch duel wins, leaderboards or unlocks.') +
+        'deducted, so no unlock can be regretted and there is no currency to grind. ' +
+        'Games keep unlocking to 55 wins, titles to 150.') +
+      card('Four boards', 'All-time rewards volume, the weekly board resets every Monday, the season ' +
+        'board runs in 28-day windows, and the streak board rewards peak form — so a sharp newcomer ' +
+        'has something to top on day one. Every board shows your own position, ranked or not.') +
       card('Limited editions', 'Season badges need N wins <b>inside the current season window</b>. ' +
         'When the season closes, the ones you missed are gone for good.') +
-      '</div>', 'rules');
+      card('Solo is its own lane', 'Practice and the daily challenge keep their own records on this ' +
+        'device. They never touch duel wins, leaderboards or unlocks — and every game is unlocked ' +
+        'there, so solo is where you learn one.') +
+      '</div>' +
+
+      U.sectionLabel('The ' + G.order.length + ' games') +
+      '<div class="gamelist static">' + G.order.map(function (id) {
+        return U.gameCard(id, {});
+      }).join('') + '</div>' +
+      '<p class="small muted center">Deliberately spread across different faculties — a duel where ' +
+      'every game rewards the same knack is really one game played five times.</p>',
+      'rules');
     U.$('[data-back]').onclick = function () { go(ctx.from === 'solo' ? 'solo' : 'online'); };
   };
 
   /* ---------------------------------------------------------------- boot */
+  /* Escape is a back button. "How to play" is reachable from the title screen
+     too, so it has to go back where it came from rather than always to solo. */
   window.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && section === 'solo' && view !== 'play') go('solo');
+    if (e.key !== 'Escape' || section !== 'solo' || view === 'play') return;
+    go(view === 'rules' && ctx.from !== 'solo' ? 'online' : 'solo');
   });
 
   T.app = {

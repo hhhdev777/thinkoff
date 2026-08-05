@@ -22,6 +22,12 @@ services:
       # - key: THINKOFF_DATA
       #   value: /var/data/thinkoff.json
 
+      # Who may post announcements. Left unset, it is the first account ever
+      # created on the instance. Set it to your username to pin it there --
+      # worth doing if the record has ever been wiped and recreated.
+      # - key: THINKOFF_OWNER
+      #   value: YourUsername
+
     # disk:
     #   name: thinkoff-data
     #   mountPath: /var/data

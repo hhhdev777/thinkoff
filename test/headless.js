@@ -183,6 +183,172 @@ for (var s = 0; s < 300; s++) {
        'spin-match: duplicate options @' + seed);
   })();
 
+  /* ---- the twelve later games ---- */
+
+  /* count-up: the number you are asked for must be the number on the board */
+  var cu = G.get('count-up').build(rngFrom(seed), lvl);
+  (function () {
+    var seen = 0;
+    cu.cells.forEach(function (v) { if (v === cu.target) seen++; });
+    ok(seen === cu.count, 'count-up: board holds ' + seen + ', answer says ' + cu.count + ' @' + seed);
+    ok(cu.cells.length === cu.size * cu.size, 'count-up: wrong cell count @' + seed);
+    ok(cu.opts[cu.answer] === cu.count, 'count-up: answer option is not the count @' + seed);
+    ok(new Set(cu.opts).size === 4, 'count-up: duplicate option @' + seed);
+    ok(cu.opts.every(function (v) { return v > 0; }), 'count-up: a non-positive option @' + seed);
+  })();
+
+  /* spot-diff: exactly one cell differs, and it is the one being asked for */
+  var sd = G.get('spot-diff').build(rngFrom(seed), lvl);
+  (function () {
+    var diffs = [];
+    for (var i = 0; i < sd.left.length; i++) if (sd.left[i] !== sd.right[i]) diffs.push(i);
+    ok(diffs.length === 1, 'spot-diff: ' + diffs.length + ' cells differ, expected 1 @' + seed);
+    ok(diffs[0] === sd.answer, 'spot-diff: the difference is not at the answer @' + seed);
+    ok(sd.left.length === sd.n * sd.n, 'spot-diff: wrong grid size @' + seed);
+  })();
+
+  /* quick-math: the printed sum must actually come to the answer */
+  var qm = G.get('quick-math').build(rngFrom(seed), lvl);
+  (function () {
+    var expr = qm.text.replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-');
+    var got = eval(expr);                                       // the sum, as written
+    ok(got === qm.value, 'quick-math: "' + qm.text + '" = ' + got + ', not ' + qm.value + ' @' + seed);
+    ok(qm.opts[qm.answer] === qm.value, 'quick-math: answer option is wrong @' + seed);
+    ok(new Set(qm.opts).size === 4, 'quick-math: duplicate option @' + seed);
+  })();
+
+  /* grid-ref: the label and the tapped square must mean the same thing */
+  var gr = G.get('grid-ref').build(rngFrom(seed), lvl);
+  (function () {
+    var col = 'ABCDEF'.indexOf(gr.label.charAt(0));
+    var row = parseInt(gr.label.slice(1), 10) - 1;
+    ok(col === gr.col && row === gr.row, 'grid-ref: label does not match the cell @' + seed);
+    ok(gr.answer === (gr.size - 1 - row) * gr.size + col,
+       'grid-ref: rows are not counted from the bottom @' + seed);
+    ok(gr.answer >= 0 && gr.answer < gr.size * gr.size, 'grid-ref: answer off the board @' + seed);
+  })();
+
+  /* odd-one: exactly one property splits three-to-one, or there are two answers */
+  var oo = G.get('odd-one').build(rngFrom(seed), lvl);
+  (function () {
+    ['shape', 'color', 'count'].forEach(function (prop) {
+      var vals = oo.cards.map(function (c) { return c[prop]; });
+      var uniq = new Set(vals).size;
+      if (prop === oo.by) {
+        ok(uniq === 2, 'odd-one: the key property has ' + uniq + ' values @' + seed);
+        var odd = vals.filter(function (v) { return v === vals[oo.answer]; }).length;
+        ok(odd === 1, 'odd-one: ' + odd + ' cards carry the odd value @' + seed);
+      } else {
+        ok(uniq === 1, 'odd-one: ' + prop + ' also varies — two defensible answers @' + seed);
+      }
+    });
+  })();
+
+  /* set-match: exactly one tile satisfies both halves of the rule */
+  var sm2 = G.get('set-match').build(rngFrom(seed), lvl);
+  (function () {
+    var hits = [];
+    sm2.cells.forEach(function (c, i) {
+      if (c.shape === sm2.shape && c.color === sm2.color) hits.push(i);
+    });
+    ok(hits.length === 1, 'set-match: ' + hits.length + ' tiles match both @' + seed);
+    ok(hits[0] === sm2.answer, 'set-match: the match is not the answer @' + seed);
+    ok(sm2.cells.length === sm2.size * sm2.size, 'set-match: wrong cell count @' + seed);
+  })();
+
+  /* clock-read: the option must be the time the hands are drawn at */
+  var cr = G.get('clock-read').build(rngFrom(seed), lvl);
+  (function () {
+    var a = cr.opts[cr.answer];
+    ok(a.h === cr.hour && a.m === cr.minute, 'clock-read: answer is not the drawn time @' + seed);
+    ok(cr.hour >= 1 && cr.hour <= 12, 'clock-read: hour out of range @' + seed);
+    ok(cr.minute >= 0 && cr.minute < 60, 'clock-read: minute out of range @' + seed);
+    ok(new Set(cr.opts.map(function (o) { return o.h + ':' + o.m; })).size === 4,
+       'clock-read: duplicate option @' + seed);
+  })();
+
+  /* fractions: distinct values, and the answer really is the extreme one */
+  var fr = G.get('fractions').build(rngFrom(seed), lvl);
+  (function () {
+    var vals = fr.picks.map(function (p) { return p[0] / p[1]; });
+    ok(new Set(vals).size === 4, 'fractions: two options are the same value @' + seed);
+    var extreme = fr.big ? Math.max.apply(null, vals) : Math.min.apply(null, vals);
+    ok(vals[fr.answer] === extreme,
+       'fractions: answer is not the ' + (fr.big ? 'largest' : 'smallest') + ' @' + seed);
+  })();
+
+  /* flash-grid: every decoy is a near miss with the same number of lit cells */
+  var fg = G.get('flash-grid').build(rngFrom(seed), lvl);
+  (function () {
+    ok(fg.opts[fg.answer].join('') === fg.cells.join(''), 'flash-grid: answer is not the pattern @' + seed);
+    ok(new Set(fg.opts.map(function (o) { return o.join(''); })).size === 4,
+       'flash-grid: duplicate option @' + seed);
+    var lit = fg.cells.filter(Boolean).length;
+    fg.opts.forEach(function (o, i2) {
+      ok(o.filter(Boolean).length === lit,
+         'flash-grid: option ' + i2 + ' is countable rather than memorable @' + seed);
+    });
+  })();
+
+  /* cipher: decoding the row with the key must give the answer */
+  var cp = G.get('cipher').build(rngFrom(seed), lvl);
+  (function () {
+    var decoded = cp.word.map(function (i) { return cp.key[i].digit; }).join('');
+    ok(decoded === cp.value, 'cipher: the key does not decode to the answer @' + seed);
+    ok(cp.opts[cp.answer] === cp.value, 'cipher: answer option is wrong @' + seed);
+    ok(new Set(cp.opts).size === 4, 'cipher: duplicate option @' + seed);
+    ok(new Set(cp.key.map(function (k) { return k.glyph; })).size === cp.key.length,
+       'cipher: a glyph appears twice in the key @' + seed);
+    ok(new Set(cp.key.map(function (k) { return k.digit; })).size === cp.key.length,
+       'cipher: a digit appears twice in the key @' + seed);
+  })();
+
+  /* anagram: the letters must be the answer, shuffled, and never already it */
+  var ag = G.get('anagram').build(rngFrom(seed), lvl);
+  (function () {
+    ok(ag.letters.slice().sort().join('') === ag.value.split('').sort().join(''),
+       'anagram: the letters are not the word @' + seed);
+    ok(ag.letters.join('') !== ag.value, 'anagram: the word is not scrambled @' + seed);
+    ok(ag.opts[ag.answer] === ag.value, 'anagram: answer option is wrong @' + seed);
+    ok(new Set(ag.opts).size === 4, 'anagram: duplicate option @' + seed);
+    ok(ag.opts.every(function (w) { return w.length === ag.value.length; }),
+       'anagram: an option is a different length @' + seed);
+  })();
+
+  /* logic-chain: the stated facts must fix a total order with one extreme */
+  var lc = G.get('logic-chain').build(rngFrom(seed), lvl);
+  (function () {
+    var n = lc.cast.length, taller = {};
+    lc.lines.forEach(function (line) {
+      var parts = line.replace('.', '').split(' is taller than ');
+      var hi = lc.cast.indexOf(parts[0]), lo = lc.cast.indexOf(parts[1]);
+      ok(hi >= 0 && lo >= 0, 'logic-chain: unparseable fact "' + line + '" @' + seed);
+      taller[hi + '>' + lo] = 1;
+    });
+    ok(lc.lines.length === n - 1, 'logic-chain: ' + lc.lines.length + ' facts for ' + n + ' people @' + seed);
+    /* close the relation, then the extreme is the one that beats everyone */
+    var beats = {}, i2, j2, k2;
+    for (i2 = 0; i2 < n; i2++) { beats[i2] = {}; }
+    Object.keys(taller).forEach(function (k) {
+      var p = k.split('>');
+      beats[+p[0]][+p[1]] = 1;
+    });
+    for (k2 = 0; k2 < n; k2++) for (i2 = 0; i2 < n; i2++) for (j2 = 0; j2 < n; j2++) {
+      if (beats[i2][k2] && beats[k2][j2]) beats[i2][j2] = 1;
+    }
+    var want = -1;
+    for (i2 = 0; i2 < n; i2++) {
+      var over = Object.keys(beats[i2]).length;
+      var under = 0;
+      for (j2 = 0; j2 < n; j2++) if (beats[j2][i2]) under++;
+      if (lc.tallest ? over === n - 1 : under === n - 1) want = i2;
+    }
+    ok(want >= 0, 'logic-chain: the facts do not fix an order @' + seed);
+    ok(lc.cast[lc.opts[lc.answer]] === lc.cast[want],
+       'logic-chain: answer is not the ' + (lc.tallest ? 'tallest' : 'shortest') + ' @' + seed);
+    ok(new Set(lc.opts).size === n, 'logic-chain: duplicate option @' + seed);
+  })();
+
   /* scales: both clues must balance, and the answer must really be extreme */
   var sc = G.get('scales').build(rngFrom(seed), lvl);
   (function () {
@@ -200,6 +366,23 @@ for (var s = 0; s < 300; s++) {
 }
 
 /* ---- 3. render + solve every game (catches DOM-time crashes) ---- */
+/* The later games all finish with one tappable row of options. This is which
+   child of the board that row is, and how many options it holds -- a table
+   rather than twelve near-identical branches below. */
+var OPTION_ROW = {
+  'count-up':    { row: 1 },
+  'spot-diff':   { row: 1, count: function (d) { return d.right.length; } },
+  'quick-math':  { row: 1 },
+  'odd-one':     { row: 0 },
+  'set-match':   { row: 1, count: function (d) { return d.cells.length; } },
+  'clock-read':  { row: 1 },
+  'fractions':   { row: 0 },
+  'flash-grid':  { row: 1 },
+  'cipher':      { row: 2 },
+  'anagram':     { row: 1 },
+  'logic-chain': { row: 1, count: function (d) { return d.opts.length; } }
+};
+
 function playThrough(id, lvl) {
   var g = G.get(id), data = g.build(rngFrom('render|' + id + '|' + lvl), lvl);
   var ui = { prompt: makeEl('div'), board: makeEl('div') };
@@ -254,6 +437,21 @@ function playThrough(id, lvl) {
     opts.children[(data.answer + 1) % 3].onclick();
     ok(missed === 1, id + ': the wrong shape did not miss');
     opts.children[data.answer].onclick();
+  } else if (id === 'grid-ref') {
+    /* the only board with labelled edges: cells sit inside the wrapper */
+    var cells = board.children[0].children[1];
+    cells.children[(data.answer + 1) % (data.size * data.size)].onclick();
+    ok(missed === 1, id + ': the wrong square did not miss');
+    cells.children[data.answer].onclick();
+  } else if (OPTION_ROW[id]) {
+    var spec = OPTION_ROW[id];
+    var row = board.children[spec.row];
+    var n = spec.count ? spec.count(data) : 4;
+    row.children[(data.answer + 1) % n].onclick();
+    ok(missed === 1, id + ': a wrong option did not miss');
+    row.children[data.answer].onclick();
+  } else {
+    ok(false, id + ': no play-through branch — the game is untested');
   }
   ok(solved === 1, id + ' lvl' + lvl + ': solve fired ' + solved + ' times');
 }

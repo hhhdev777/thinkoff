@@ -31,14 +31,44 @@
     app.innerHTML = '<div class="page fade ' + (cls || '') + '">' + inner + '</div>';
     return $('.page');
   }
-  function bar(label, right) {
+  /* Every screen that is not the hub opens with this bar, and every one of them
+     wires [data-back]. One shape, one place to go, on all of them. */
+  function bar(label, right, sub) {
     return '<div class="topbar"><button class="back" data-back aria-label="Back">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
       'stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>' +
-      '<h2>' + esc(label) + '</h2>' + (right || '') + '</div>';
+      '<span class="ttl"><h2>' + esc(label) + '</h2>' +
+      (sub ? '<span class="sub">' + esc(sub) + '</span>' : '') + '</span>' +
+      (right || '') + '</div>';
   }
   function wire(sel, fn) {
     all(sel).forEach(function (n) { n.onclick = function (ev) { fn(n, ev); }; });
+  }
+
+  /* ---------------------------------------------------------------- forms */
+  function field(o) {
+    return '<label class="field" for="' + o.id + '">' +
+      '<span class="lbl">' + esc(o.label) + '</span>' +
+      '<input id="' + o.id + '" type="' + (o.type || 'text') + '"' +
+      (o.maxlength ? ' maxlength="' + o.maxlength + '"' : '') +
+      ' autocomplete="' + (o.autocomplete || 'off') + '"' +
+      ' placeholder="' + esc(o.placeholder || '') + '"' +
+      ' value="' + esc(o.value || '') + '"' +
+      (o.autocapitalize === false ? ' autocapitalize="none" spellcheck="false"' : '') + '>' +
+      (o.hint ? '<span class="hint">' + esc(o.hint) + '</span>' : '') +
+      '</label>';
+  }
+  /* One empty state, so "nothing here yet" always looks deliberate. */
+  function empty(title, text, action) {
+    return '<div class="empty">' +
+      '<span class="mark">' + (A.icon('spark')) + '</span>' +
+      '<b>' + esc(title) + '</b>' +
+      '<span class="small muted">' + esc(text) + '</span>' +
+      (action || '') + '</div>';
+  }
+  function sectionLabel(text, right) {
+    return '<div class="sec"><span class="tiny">' + esc(text) + '</span>' +
+      (right ? '<span class="secr">' + right + '</span>' : '') + '</div>';
   }
 
   var toastTimer = 0;
@@ -198,6 +228,7 @@
     app: app, $: $, all: all, esc: esc, fmt: fmt, page: page, bar: bar, wire: wire,
     toast: toast, tint: tint, gameCard: gameCard, playerChip: playerChip,
     progressDots: progressDots, startRun: startRun, cancelRaf: cancelRaf,
+    field: field, empty: empty, sectionLabel: sectionLabel,
     PENALTY: PENALTY
   };
 })(window.Thinkoff || (window.Thinkoff = {}));

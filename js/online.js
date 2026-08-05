@@ -1,37 +1,49 @@
-/* Online: sign-in, friends, rooms, and the live match.
+/* Online: accounts, friends, rooms, announcements and the live match.
 
-   Nothing in here decides anything. The server owns the room, the coin, the
-   vote, the seeds and the record; this module renders whatever `room` message
-   arrives and sends back the four things a player can actually do -- choose a
-   game, report progress, report a finished run, leave. */
+   Nothing in here decides anything. The server owns the account, the room, the
+   coin, the vote, the seeds and the record; this module renders whatever
+   arrives and sends back the handful of things a player can actually do.
+
+   Screen map
+     title    → the front door: sign in, create an account, or go to solo
+     login / register / account          the account lane
+     hub      → everything a signed-in player can start
+     friends · join · boards · collection · rules · announce
+     the room owns the screen from `lobby` through `over`.                    */
 (function (T) {
   'use strict';
 
   var U = T.ui, A = T.art, N = T.net;
   var esc = U.esc, fmt = U.fmt, page = U.page, bar = U.bar, wire = U.wire, toast = U.toast;
+  var field = U.field, empty = U.empty, sec = U.sectionLabel;
 
   var S = {
     me: null,
     friends: { list: [], requests: [], sent: [] },
     boards: null,
+    inbox: [],
+    log: null,               // owner's announcement history + directory
     room: null,
-    view: 'signin',
+    view: 'title',
     ctx: {},
     runner: null,
     playKey: null,
-    invite: null
+    invite: null,
+    minPassword: 6
   };
 
   function go(view, ctx) {
     S.view = view; S.ctx = ctx || {};
     render();
   }
+  function back() { go('hub'); }
   function inMatch() { return S.room && S.room.phase !== 'lobby'; }
   function seatOf(id) {
     return (S.room ? S.room.seats : []).filter(function (s) { return s.id === id; })[0] || null;
   }
   function me() { return S.me || {}; }
   function isHost() { return S.room && S.room.host === me().id; }
+  function isOwner() { return !!me().owner; }
 
   /* ------------------------------------------------------------ chrome bits */
   function statusPill() {
@@ -39,21 +51,6 @@
     var label = { online: 'connected', connecting: 'connecting…', offline: 'reconnecting…',
                   anon: 'signed out', nofile: 'no server' }[st] || st;
     return '<span class="pill net ' + st + '"><i></i>' + label + '</span>';
-  }
-
-  function profileHeader() {
-    var p = me(), t = titleOf(p);
-    return '<div class="me-card" style="--ga:' + A.avatarColors(p.avatar || 0).a + ';--gb:' +
-      A.avatarColors(p.avatar || 0).b + '">' +
-      '<button class="av-btn" id="reroll" title="New look">' + A.av(p.avatar, p.name, 'lg') + '</button>' +
-      '<div class="grow">' +
-      '<div class="nm">' + esc(p.name || '') + (t ? '<span class="ttl">' + t + '</span>' : '') + '</div>' +
-      '<div class="stats"><b>' + (p.wins || 0) + '</b> wins · ' + (p.losses || 0) + ' losses · ' +
-      'streak <b>' + (p.streak || 0) + '</b></div>' +
-      '<div class="code">friend code <button class="codechip" id="copycode">' +
-      esc(p.code || '') + A.icon('link') + '</button>' +
-      (N.slot() ? '<span class="slot">slot ' + esc(N.slot()) + '</span>' : '') + '</div>' +
-      '</div>' + statusPill() + '</div>';
   }
 
   function titleOf(p) {
@@ -66,119 +63,27 @@
     for (var i = 0; i < CATALOG.length; i++) if (CATALOG[i].id === id) return CATALOG[i];
     return null;
   }
-
-  function inviteBanner() {
-    if (!S.invite) return '';
-    return '<div class="banner invite">' + A.av(S.invite.avatar, S.invite.from, 'sm') +
-      '<span class="grow"><b>' + esc(S.invite.from) + '</b> invited you to a ' +
-      (S.invite.mode === 'teams' ? 'team match' : 'duel') + '</span>' +
-      '<button class="btn tiny primary" id="acceptInvite">Join</button>' +
-      '<button class="btn tiny ghost" id="dropInvite">✕</button></div>';
-  }
-  function wireInvite() {
-    var a = U.$('#acceptInvite'), d = U.$('#dropInvite');
-    if (a) a.onclick = function () { N.send({ t: 'room.join', code: S.invite.code }); S.invite = null; };
-    if (d) d.onclick = function () { S.invite = null; render(); };
+  function gameName(id) {
+    var g = T.games.get(id), it = catalogItem(id);
+    return (g && g.name) || (it && it.name) || id;
   }
 
-  /* ==================================================================== */
-  /* SIGN IN                                                              */
-  /* ==================================================================== */
-  function renderSignin() {
-    var offline = !N.available();
-    page(
-      '<div class="hero">' +
-      '<div class="orbs"><i></i><i></i><i></i></div>' +
-      '<h1 class="logo">Think<span>off</span></h1>' +
-      '<p class="tag">live logic duels · wins are the only currency</p>' +
-      '</div>' +
-      (offline
-        ? '<div class="card warn"><h3>Start the server first</h3>' +
-          '<p class="small">Online play needs the room server running. From the project folder:</p>' +
-          '<pre class="code-block">python3 server/thinkoff.py</pre>' +
-          '<p class="small muted">Then open the address it prints. Opening index.html straight ' +
-          'off disk can only reach Solo.</p></div>'
-        : '<div class="card stack s glow">' +
-          '<span class="tiny">Pick a name — this is your account</span>' +
-          '<input type="text" id="nm" maxlength="16" autocomplete="off" placeholder="e.g. Nadia">' +
-          '<button class="btn primary big" id="join">' + A.icon('globe') + 'Play online</button>' +
-          '<p class="small muted center">You get a friend code the moment you sign in.</p>' +
-          '</div>') +
-      '<button class="btn ghost" id="solo">Solo practice — no account needed</button>',
-      'signin');
-
-    var i = U.$('#nm');
-    if (i) {
-      i.onkeydown = function (e) { if (e.key === 'Enter') doJoin(); };
-      setTimeout(function () { i.focus(); }, 60);
-    }
-    var j = U.$('#join');
-    if (j) j.onclick = doJoin;
-    U.$('#solo').onclick = function () { T.app.go('solo'); };
-
-    function doJoin() {
-      var v = (i.value || '').trim();
-      if (v.length < 2) return toast('Names are 2–16 characters');
-      N.connect(v);
-      j.disabled = true;
-      j.textContent = 'Connecting…';
-      setTimeout(function () { if (j) { j.disabled = false; j.innerHTML = A.icon('globe') + 'Play online'; } }, 4000);
-    }
-  }
-
-  /* ==================================================================== */
-  /* HUB                                                                  */
-  /* ==================================================================== */
-  function renderHub() {
-    var reqs = S.friends.requests.length;
-    var onlineFriends = S.friends.list.filter(function (f) { return f.online; });
-    page(
-      inviteBanner() +
-      profileHeader() +
-      '<div class="stack">' +
-      '<button class="btn primary big art-btn duel" id="mkffa">' + A.icon('bolt') +
-      '<span><b>Start a duel</b><span class="sub">2–8 players · best of ' + 3 + ' · free-for-all</span></span></button>' +
-      '<button class="btn big art-btn team" id="mkteam">' + A.icon('shield') +
-      '<span><b>Team match</b><span class="sub">Two squads · combined times decide the round</span></span></button>' +
-      '<div class="row g8">' +
-      '<button class="btn grow" id="join">' + A.icon('link') + 'Join by code</button>' +
-      '<button class="btn grow" id="friends">' + A.icon('users') + 'Friends' +
-      (reqs ? '<span class="dot-badge">' + reqs + '</span>' : '') + '</button>' +
-      '</div>' +
-      '<div class="row g8">' +
-      '<button class="btn grow" id="boards">' + A.icon('trophy') + 'Boards</button>' +
-      '<button class="btn grow" id="coll">' + A.icon('shield') + 'Collection</button>' +
-      '</div>' +
-      '<button class="btn ghost" id="solo">Solo · practice & daily</button>' +
-      '<div class="row g8 subtle"><button class="btn ghost tiny grow" id="rules">How it works</button>' +
-      '<button class="btn ghost tiny grow" id="signout">Sign out</button></div>' +
-      '</div>' +
-      (onlineFriends.length
-        ? '<p class="tiny">Online now</p><div class="friend-strip">' +
-          onlineFriends.slice(0, 8).map(function (f) {
-            return '<span class="fs">' + A.av(f.avatar, f.name, 'md') +
-              '<span class="nm">' + esc(f.name) + '</span></span>';
-          }).join('') + '</div>'
-        : '<p class="small muted center">Share your friend code to duel someone across the room ' +
-          'or across the world.</p>'),
-      'hub');
-
-    wireInvite();
-    U.$('#mkffa').onclick = function () { N.send({ t: 'room.create', mode: 'ffa' }); };
-    U.$('#mkteam').onclick = function () { N.send({ t: 'room.create', mode: 'teams' }); };
-    U.$('#join').onclick = function () { go('join'); };
-    U.$('#friends').onclick = function () { go('friends'); };
-    U.$('#boards').onclick = function () { N.send({ t: 'boards.get' }); go('boards'); };
-    U.$('#coll').onclick = function () { go('collection'); };
-    U.$('#solo').onclick = function () { T.app.go('solo'); };
-    U.$('#rules').onclick = function () { T.app.rules('online'); };
-    U.$('#signout').onclick = function () {
-      N.signOut();
-      S.me = null; S.room = null;
-      S.friends = { list: [], requests: [], sent: [] };
-      go('signin');
-    };
-    wireProfileHeader();
+  /* The one identity card. It is the hub header and the account screen's hero,
+     so a player's name, record and code always look the same. */
+  function profileHeader(compact) {
+    var p = me(), t = titleOf(p);
+    var c = A.avatarColors(p.avatar || 0);
+    return '<div class="me-card' + (compact ? ' compact' : '') + '" style="--ga:' + c.a + ';--gb:' + c.b + '">' +
+      '<button class="av-btn" id="reroll" title="New look" aria-label="Change your avatar">' +
+      A.av(p.avatar, p.name, 'lg') + '</button>' +
+      '<div class="grow">' +
+      '<div class="nm">' + esc(p.name || '') + (t ? '<span class="ttl">' + t + '</span>' : '') + '</div>' +
+      '<div class="stats"><b>' + (p.wins || 0) + '</b> wins · ' + (p.losses || 0) + ' losses · ' +
+      'streak <b>' + (p.streak || 0) + '</b></div>' +
+      '<div class="code">friend code <button class="codechip" id="copycode">' +
+      esc(p.code || '') + A.icon('link') + '</button>' +
+      (N.slot() ? '<span class="slot">slot ' + esc(N.slot()) + '</span>' : '') + '</div>' +
+      '</div>' + statusPill() + '</div>';
   }
 
   function wireProfileHeader() {
@@ -194,23 +99,454 @@
     };
   }
 
+  function inviteBanner() {
+    if (!S.invite) return '';
+    return '<div class="banner invite">' + A.av(S.invite.avatar, S.invite.from, 'sm') +
+      '<span class="grow"><b>' + esc(S.invite.from) + '</b> invited you to a ' +
+      (S.invite.mode === 'teams' ? 'team match' : 'duel') + '</span>' +
+      '<button class="btn tiny primary" id="acceptInvite">Join</button>' +
+      '<button class="btn tiny ghost" id="dropInvite" aria-label="Dismiss">✕</button></div>';
+  }
+  function wireInvite() {
+    var a = U.$('#acceptInvite'), d = U.$('#dropInvite');
+    if (a) a.onclick = function () { N.send({ t: 'room.join', code: S.invite.code }); S.invite = null; };
+    if (d) d.onclick = function () { S.invite = null; render(); };
+  }
+
+  /* Announcements land here: the owner's word, at the top of the hub, until
+     the reader dismisses it. */
+  function inboxBanners() {
+    if (!S.inbox || !S.inbox.length) return '';
+    return S.inbox.map(function (a) {
+      return '<div class="banner ann' + (a.scope === 'direct' ? ' direct' : '') + '">' +
+        '<span class="ic">' + A.icon('megaphone') + '</span>' +
+        '<span class="grow"><span class="who">' + esc(a.fromName) +
+        (a.scope === 'direct' ? ' · to you' : ' · everyone') + '</span>' +
+        '<span class="msg">' + esc(a.text) + '</span></span>' +
+        '<button class="btn tiny ghost" data-ann-x="' + esc(a.id) + '" aria-label="Dismiss">✕</button></div>';
+    }).join('');
+  }
+  function wireInbox() {
+    wire('[data-ann-x]', function (n) {
+      N.send({ t: 'announce.dismiss', id: n.dataset.annX });
+    });
+  }
+
+  /* An account made before passwords existed can only be reached from the
+     browser holding its token. That is exactly the trap this rewrite is here
+     to close, so it gets said plainly until it is fixed. */
+  function passwordNudge() {
+    if (!S.me || S.me.hasPassword !== false) return '';
+    return '<div class="banner warn-banner">' + A.icon('lock') +
+      '<span class="grow"><b>Add a password</b><span class="msg">This account was made before ' +
+      'passwords. Set one and you can sign in from any device.</span></span>' +
+      '<button class="btn tiny primary" id="setpw">Set it</button></div>';
+  }
+
+  /* ==================================================================== */
+  /* TITLE — the front door                                               */
+  /* ==================================================================== */
+  function renderTitle() {
+    var offline = !N.available();
+    page(
+      '<div class="title-screen">' +
+      '<div class="hero">' +
+      '<div class="orbs"><i></i><i></i><i></i></div>' +
+      '<h1 class="logo">Think<span>off</span></h1>' +
+      '<p class="tag">live logic duels</p>' +
+      '<p class="pitch">Two to eight players. The same puzzles at the same moment. ' +
+      'Fastest total takes the round — and wins are the only currency there is.</p>' +
+      '</div>' +
+
+      (offline
+        ? '<div class="card warn"><h3>Start the server first</h3>' +
+          '<p class="small muted">Online play needs the room server running. From the project folder:</p>' +
+          '<pre class="code-block">python3 server/thinkoff.py</pre>' +
+          '<p class="small muted">Then open the address it prints. Opening index.html straight ' +
+          'off disk can only reach Solo.</p></div>'
+        : '<div class="stack s">' +
+          '<button class="btn primary big" id="signin">' + A.icon('user') + 'Sign in</button>' +
+          '<button class="btn big" id="create">' + A.icon('spark') + 'Create an account</button>' +
+          '</div>') +
+
+      '<div class="title-facts">' +
+      fact('bolt', '24 games', 'across perception, logic, memory and language') +
+      fact('trophy', 'One record', 'your wins live on the server, not in this browser') +
+      fact('users', 'Friends', 'a six-character code and you are duelling anywhere') +
+      '</div>' +
+
+      '<div class="row g8">' +
+      '<button class="btn ghost grow" id="rules">' + A.icon('book') + 'How to play</button>' +
+      '<button class="btn ghost grow" id="solo">' + A.icon('play') + 'Solo practice</button>' +
+      '</div>' +
+      '<p class="small muted center">Solo needs no account. It never touches the leaderboard.</p>' +
+      '</div>',
+      'title');
+
+    var s = U.$('#signin'), c = U.$('#create');
+    if (s) s.onclick = function () { go('login'); };
+    if (c) c.onclick = function () { go('register'); };
+    U.$('#rules').onclick = function () { T.app.rules('title'); };
+    U.$('#solo').onclick = function () { T.app.go('solo'); };
+
+    function fact(icon, head, text) {
+      return '<div class="tfact">' + A.icon(icon) +
+        '<span><b>' + esc(head) + '</b><span class="small muted">' + esc(text) + '</span></span></div>';
+    }
+  }
+
+  /* ==================================================================== */
+  /* SIGN IN / CREATE ACCOUNT                                             */
+  /* ==================================================================== */
+  function renderAuth(mode) {
+    var isNew = mode === 'register';
+    page(bar(isNew ? 'Create an account' : 'Sign in', '',
+      isNew ? 'Your record lives on the server' : 'Welcome back') +
+      '<div class="card stack s glow">' +
+      field({ id: 'nm', label: 'Username', maxlength: 16, placeholder: 'e.g. Nadia',
+              autocomplete: 'username', autocapitalize: false,
+              value: isNew ? (S.ctx.name || '') : (S.ctx.name || N.lastName()),
+              hint: isNew ? '2–16 characters. Everyone sees this one.' : '' }) +
+      field({ id: 'pw', label: 'Password', type: 'password', placeholder: '••••••••',
+              autocomplete: isNew ? 'new-password' : 'current-password',
+              hint: isNew ? 'At least ' + S.minPassword + ' characters.' : '' }) +
+      (isNew
+        ? field({ id: 'pw2', label: 'Repeat password', type: 'password', placeholder: '••••••••',
+                  autocomplete: 'new-password' })
+        : '') +
+      '<button class="btn primary big" id="go">' +
+      (isNew ? A.icon('spark') + 'Create account' : A.icon('user') + 'Sign in') + '</button>' +
+      '</div>' +
+      (isNew
+        ? '<p class="small muted center">You get a friend code the moment the account exists. ' +
+          'Wins, unlocks and streaks are stored against it, so a cleared browser or a new ' +
+          'phone costs you nothing.</p>'
+        : '<p class="small muted center">Signed in on this device before? It remembers you — ' +
+          'this is only for a new device or after a reset.</p>') +
+      '<button class="btn ghost" id="swap">' +
+      (isNew ? 'I already have an account' : 'No account yet — create one') + '</button>',
+      'auth');
+
+    U.$('[data-back]').onclick = function () { go('title'); };
+    U.$('#swap').onclick = function () { go(isNew ? 'login' : 'register'); };
+
+    var nm = U.$('#nm'), pw = U.$('#pw'), pw2 = U.$('#pw2'), btn = U.$('#go');
+    [nm, pw, pw2].forEach(function (i) {
+      if (i) i.onkeydown = function (e) { if (e.key === 'Enter') submit(); };
+    });
+    setTimeout(function () { if (nm) (nm.value ? pw : nm).focus(); }, 60);
+    btn.onclick = submit;
+
+    function submit() {
+      var name = (nm.value || '').trim();
+      var pass = pw.value || '';
+      if (name.length < 2) return toast('Usernames are 2–16 characters', 'bad');
+      if (isNew && pass.length < S.minPassword) {
+        return toast('Passwords need at least ' + S.minPassword + ' characters', 'bad');
+      }
+      if (!pass) return toast('Enter your password', 'bad');
+      if (isNew && pass !== (pw2.value || '')) return toast('Those passwords do not match', 'bad');
+      /* keep the typed name: a refused sign-in re-renders this screen, and
+         retyping a username you just got right is a small insult */
+      S.ctx.name = name;
+      btn.disabled = true;
+      btn.textContent = isNew ? 'Creating…' : 'Signing in…';
+      if (isNew) N.register(name, pass); else N.login(name, pass);
+      setTimeout(function () {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = isNew ? A.icon('spark') + 'Create account' : A.icon('user') + 'Sign in';
+        }
+      }, 4000);
+    }
+  }
+
+  /* ==================================================================== */
+  /* HUB                                                                  */
+  /* ==================================================================== */
+  function renderHub() {
+    var reqs = S.friends.requests.length;
+    var onlineFriends = S.friends.list.filter(function (f) { return f.online; });
+    var b = S.boards;
+    var rank = b && b.alltime && b.alltime.you ? b.alltime.you.rank : null;
+    var nx = me().nextUnlock;
+
+    page(
+      inviteBanner() + passwordNudge() + inboxBanners() +
+      profileHeader() +
+
+      (nx
+        ? '<div class="card tight next-up"><div class="row between small">' +
+          '<span class="muted">Next unlock · <b class="ink">' + esc(nx.name || gameName(nx.id)) + '</b></span>' +
+          '<span class="mono">' + (me().wins || 0) + '/' + nx.wins + '</span></div>' +
+          '<div class="bar"><i style="width:' +
+          Math.min(100, Math.round((me().wins || 0) / nx.wins * 100)) + '%"></i></div></div>'
+        : '') +
+
+      sec('Play') +
+      '<div class="stack s">' +
+      '<button class="btn primary big art-btn duel" id="mkffa">' + A.icon('bolt') +
+      '<span><b>Start a duel</b><span class="sub">2–8 players · best of 3 · free-for-all</span></span></button>' +
+      '<div class="row g8">' +
+      '<button class="btn grow art-btn team" id="mkteam">' + A.icon('shield') +
+      '<span><b>Team match</b><span class="sub">Combined times</span></span></button>' +
+      '<button class="btn grow art-btn" id="join">' + A.icon('link') +
+      '<span><b>Join by code</b><span class="sub">Four characters</span></span></button>' +
+      '</div></div>' +
+
+      sec('You') +
+      '<div class="tilegrid">' +
+      navTile('friends', 'users', 'Friends', reqs ? reqs + ' pending' : (S.friends.list.length + ' on your list'), reqs) +
+      navTile('boards', 'trophy', 'Leaderboard', rank ? 'you are #' + rank : 'see where you stand') +
+      navTile('collection', 'shield', 'Collection', (me().unlocked || []).length + ' unlocked') +
+      navTile('account', 'gear', 'Account', 'name, password, sign out') +
+      (isOwner() ? navTile('announce', 'megaphone', 'Announcements', 'post to everyone or one player') : '') +
+      navTile('rules', 'book', 'How to play', 'the rules, in one screen') +
+      '</div>' +
+
+      sec('Practice') +
+      '<button class="btn ghost" id="solo">' + A.icon('play') +
+      'Solo — practice & the daily challenge</button>' +
+
+      (onlineFriends.length
+        ? sec('Online now') + '<div class="friend-strip">' +
+          onlineFriends.slice(0, 10).map(function (f) {
+            return '<span class="fs">' + A.av(f.avatar, f.name, 'md') +
+              '<span class="nm">' + esc(f.name) + '</span></span>';
+          }).join('') + '</div>'
+        : '<p class="small muted center">Share your friend code to duel someone across the room ' +
+          'or across the world.</p>'),
+      'hub');
+
+    wireInvite();
+    wireInbox();
+    var pwb = U.$('#setpw');
+    if (pwb) pwb.onclick = function () { go('account', { focusPassword: true }); };
+    U.$('#mkffa').onclick = function () { N.send({ t: 'room.create', mode: 'ffa' }); };
+    U.$('#mkteam').onclick = function () { N.send({ t: 'room.create', mode: 'teams' }); };
+    U.$('#join').onclick = function () { go('join'); };
+    U.$('#solo').onclick = function () { T.app.go('solo'); };
+    wire('[data-nav]', function (n) {
+      var v = n.dataset.nav;
+      if (v === 'rules') return T.app.rules('online');
+      if (v === 'boards') N.send({ t: 'boards.get' });
+      if (v === 'announce') N.send({ t: 'announce.get' });
+      go(v);
+    });
+    wireProfileHeader();
+
+    function navTile(view, icon, label, note, badge) {
+      return '<button class="ntile" data-nav="' + view + '">' +
+        '<span class="ic">' + A.icon(icon) + '</span>' +
+        '<span class="lb">' + esc(label) + '</span>' +
+        '<span class="nt">' + esc(note) + '</span>' +
+        (badge ? '<span class="dot-badge">' + badge + '</span>' : '') + '</button>';
+    }
+  }
+
+  /* ==================================================================== */
+  /* ACCOUNT                                                              */
+  /* ==================================================================== */
+  function renderAccount() {
+    var p = me();
+    var hasPw = p.hasPassword !== false;
+    page(bar('Account', '', 'Everything here is stored on the server') +
+      profileHeader(true) +
+
+      sec('Display name') +
+      '<div class="card stack s">' +
+      field({ id: 'nm', label: 'Username', maxlength: 16, value: p.name || '',
+              autocapitalize: false, hint: 'This is what everyone sees, and what you sign in with.' }) +
+      '<button class="btn" id="rename">Save name</button></div>' +
+
+      sec('Password') +
+      '<div class="card stack s">' +
+      (hasPw
+        ? field({ id: 'cur', label: 'Current password', type: 'password',
+                  autocomplete: 'current-password', placeholder: '••••••••' })
+        : '<p class="small muted">This account has no password yet. Set one and you can sign ' +
+          'in from any device — without it, only this browser can reach the account.</p>') +
+      field({ id: 'np', label: 'New password', type: 'password', autocomplete: 'new-password',
+              placeholder: '••••••••', hint: 'At least ' + S.minPassword + ' characters.' }) +
+      field({ id: 'np2', label: 'Repeat new password', type: 'password',
+              autocomplete: 'new-password', placeholder: '••••••••' }) +
+      '<button class="btn primary" id="savepw">' + A.icon('lock') +
+      (hasPw ? 'Change password' : 'Set password') + '</button>' +
+      '<p class="small muted">Changing it signs out every other device.</p></div>' +
+
+      sec('Record') +
+      '<div class="card tight statgrid">' +
+      stat(p.wins || 0, 'wins') + stat(p.losses || 0, 'losses') +
+      stat(p.duels || 0, 'duels') + stat(p.bestStreak || 0, 'best streak') +
+      stat((p.week && p.week.wins) || 0, 'this week') +
+      stat((p.season && p.season.wins) || 0, 'this season') +
+      '</div>' +
+
+      sec('Session') +
+      '<div class="stack s">' +
+      '<button class="btn ghost danger" id="signout">' + A.icon('exit') + 'Sign out</button>' +
+      '<p class="small muted center">Signing out only clears this browser. Your wins, friends ' +
+      'and unlocks stay on the account.</p></div>',
+      'account');
+
+    U.$('[data-back]').onclick = back;
+    wireProfileHeader();
+    U.$('#rename').onclick = function () {
+      var v = (U.$('#nm').value || '').trim();
+      if (v.length < 2) return toast('Usernames are 2–16 characters', 'bad');
+      N.send({ t: 'rename', name: v });
+    };
+    U.$('#savepw').onclick = function () {
+      var np = U.$('#np').value || '', np2 = U.$('#np2').value || '';
+      var cur = hasPw ? (U.$('#cur').value || '') : '';
+      if (np.length < S.minPassword) {
+        return toast('Passwords need at least ' + S.minPassword + ' characters', 'bad');
+      }
+      if (np !== np2) return toast('Those passwords do not match', 'bad');
+      N.send({ t: 'password.set', current: cur, next: np });
+      U.$('#np').value = ''; U.$('#np2').value = '';
+      if (hasPw) U.$('#cur').value = '';
+    };
+    U.$('#signout').onclick = function () {
+      N.signOut();
+      S.me = null; S.room = null; S.inbox = []; S.log = null; S.boards = null;
+      S.friends = { list: [], requests: [], sent: [] };
+      go('title');
+    };
+    if (S.ctx.focusPassword) setTimeout(function () { var n = U.$('#np'); if (n) n.focus(); }, 80);
+
+    function stat(v, label) {
+      return '<div class="st"><b>' + v + '</b><span>' + esc(label) + '</span></div>';
+    }
+  }
+
+  /* ==================================================================== */
+  /* ANNOUNCEMENTS — owner only                                           */
+  /* ==================================================================== */
+  function renderAnnounce() {
+    if (!isOwner()) return back();
+    var log = (S.log && S.log.log) || [];
+    var dir = (S.log && S.log.players) || [];
+    var scope = S.ctx.scope || 'all';
+    var to = S.ctx.to || null;
+    var q = (S.ctx.q || '').toLowerCase();
+    var target = dir.filter(function (d) { return d.id === to; })[0] || null;
+
+    var matches = q
+      ? dir.filter(function (d) {
+          return d.name.toLowerCase().indexOf(q) >= 0 || d.code.toLowerCase().indexOf(q) >= 0;
+        }).slice(0, 8)
+      : dir.slice(0, 8);
+
+    page(bar('Announcements', '<span class="pill on">owner</span>',
+      'Only this account can post') +
+
+      '<div class="card stack s">' +
+      '<div class="segmented" role="tablist">' +
+      '<button data-scope="all" aria-selected="' + (scope === 'all') + '">' +
+      A.icon('globe') + 'Everyone</button>' +
+      '<button data-scope="direct" aria-selected="' + (scope === 'direct') + '">' +
+      A.icon('user') + 'One player</button></div>' +
+
+      (scope === 'direct'
+        ? '<div class="stack s">' +
+          (target
+            ? '<div class="frow on"><span class="av-wrap">' + A.av(target.avatar, target.name, 'md') +
+              '</span><span class="grow"><b>' + esc(target.name) + '</b>' +
+              '<span class="small muted"> · ' + esc(target.code) + ' · ' +
+              (target.online ? 'online' : 'offline') + '</span></span>' +
+              '<button class="btn tiny ghost" id="cleartarget">Change</button></div>'
+            : field({ id: 'q', label: 'Send to', placeholder: 'name or friend code',
+                      value: S.ctx.q || '', autocapitalize: false }) +
+              '<div class="picker">' + (matches.length
+                ? matches.map(function (d) {
+                    return '<button class="pick" data-pick="' + d.id + '">' +
+                      A.av(d.avatar, d.name, 'sm') + '<span class="grow"><b>' + esc(d.name) + '</b>' +
+                      '<span class="small muted"> · ' + esc(d.code) + '</span></span>' +
+                      '<i class="pres' + (d.online ? ' on' : '') + '"></i></button>';
+                  }).join('')
+                : '<div class="small muted center pad">No account matches that.</div>') +
+              '</div>') +
+          '</div>'
+        : '<p class="small muted">Everyone signed in sees this at the top of their hub, and ' +
+          'anyone who signs in later still sees it until they dismiss it.</p>') +
+
+      '<label class="field"><span class="lbl">Message</span>' +
+      '<textarea id="txt" maxlength="280" rows="3" placeholder="Season two starts Monday…">' +
+      esc(S.ctx.text || '') + '</textarea>' +
+      '<span class="hint" id="count">280 left</span></label>' +
+      '<button class="btn primary" id="send">' + A.icon('send') + 'Post announcement</button>' +
+      '</div>' +
+
+      sec('Posted', log.length ? '<span class="small muted">' + log.length + '</span>' : '') +
+      (log.length
+        ? '<div class="stack s">' + log.map(function (a) {
+            return '<div class="annrow' + (a.scope === 'direct' ? ' direct' : '') + '">' +
+              '<span class="grow"><span class="who">' +
+              (a.scope === 'direct' ? 'to ' + esc(a.toName || '?') : 'everyone') + '</span>' +
+              '<span class="msg">' + esc(a.text) + '</span></span>' +
+              '<button class="btn tiny ghost danger" data-del="' + esc(a.id) + '" ' +
+              'aria-label="Delete">' + A.icon('x') + '</button></div>';
+          }).join('') + '</div>'
+        : empty('Nothing posted yet', 'Whatever you write here reaches players in the app, ' +
+                'not by email.')),
+      'announce');
+
+    U.$('[data-back]').onclick = back;
+    wire('[data-scope]', function (n) {
+      go('announce', { scope: n.dataset.scope, to: S.ctx.to, text: U.$('#txt').value, q: S.ctx.q });
+    });
+    wire('[data-pick]', function (n) {
+      go('announce', { scope: 'direct', to: n.dataset.pick, text: U.$('#txt').value });
+    });
+    var ct = U.$('#cleartarget');
+    if (ct) ct.onclick = function () {
+      go('announce', { scope: 'direct', to: null, text: U.$('#txt').value });
+    };
+    var qi = U.$('#q');
+    if (qi) qi.oninput = function () {
+      S.ctx.q = qi.value;
+      S.ctx.text = U.$('#txt').value;
+      render();
+      var again = U.$('#q');
+      if (again) { again.value = S.ctx.q; again.focus(); }
+    };
+    var txt = U.$('#txt'), count = U.$('#count');
+    if (txt) txt.oninput = function () {
+      if (count) count.textContent = (280 - (txt.value || '').length) + ' left';
+    };
+    U.$('#send').onclick = function () {
+      var text = (txt.value || '').trim();
+      if (!text) return toast('Write something first', 'bad');
+      if (scope === 'direct' && !to) return toast('Pick who it goes to', 'bad');
+      N.send({ t: 'announce.send', scope: scope, to: to, text: text });
+      go('announce', { scope: scope, to: to, text: '' });
+    };
+    wire('[data-del]', function (n) { N.send({ t: 'announce.delete', id: n.dataset.del }); });
+  }
+
   /* ==================================================================== */
   /* JOIN BY CODE                                                         */
   /* ==================================================================== */
   function renderJoin() {
-    page(bar('Join a room') +
-      '<div class="card stack s glow"><span class="tiny">Room code</span>' +
-      '<input type="text" id="rc" maxlength="4" class="bigcode" autocomplete="off" placeholder="ABCD">' +
-      '<button class="btn primary big" id="go">Join</button></div>' +
-      '<p class="small muted center">Room codes are four characters and last as long as the room does.</p>',
+    page(bar('Join a room', '', 'Ask the host for their four-character code') +
+      '<div class="card stack s glow">' +
+      '<span class="lbl">Room code</span>' +
+      '<input type="text" id="rc" maxlength="4" class="bigcode" autocomplete="off" ' +
+      'autocapitalize="characters" placeholder="ABCD" aria-label="Room code">' +
+      '<button class="btn primary big" id="go">' + A.icon('link') + 'Join room</button></div>' +
+      '<p class="small muted center">A room code lasts as long as the room does. A shared link ' +
+      '(<span class="mono">/#ABCD</span>) walks you straight in.</p>' +
+      '<button class="btn ghost" id="friends">' + A.icon('users') + 'Or invite a friend instead</button>',
       'join');
-    U.$('[data-back]').onclick = function () { go('hub'); };
+    U.$('[data-back]').onclick = back;
+    U.$('#friends').onclick = function () { go('friends'); };
     var i = U.$('#rc');
     i.oninput = function () { i.value = i.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); };
     i.onkeydown = function (e) { if (e.key === 'Enter') U.$('#go').click(); };
     setTimeout(function () { i.focus(); }, 60);
     U.$('#go').onclick = function () {
-      if (i.value.length !== 4) return toast('Four characters');
+      if (i.value.length !== 4) return toast('Room codes are four characters', 'bad');
       N.send({ t: 'room.join', code: i.value });
     };
   }
@@ -220,33 +556,36 @@
   /* ==================================================================== */
   function renderFriends() {
     var f = S.friends;
-    page(bar('Friends') +
+    var inLobby = S.room && S.room.phase === 'lobby';
+    page(bar('Friends', '', inLobby ? 'Invite anyone online into your room' : 'Trade codes, duel anywhere') +
       '<div class="card code-card"><div class="tiny">Your friend code</div>' +
       '<div class="bigcode-out" id="copycode2">' + esc(me().code || '') + '</div>' +
-      '<p class="small muted">Give this to someone and they can add you from anywhere.</p></div>' +
+      '<p class="small muted">Tap to copy. Anyone with this can add you from anywhere.</p></div>' +
 
-      '<div class="card stack s"><span class="tiny">Add by code</span>' +
-      '<div class="row g8"><input type="text" id="fc" maxlength="6" autocomplete="off" placeholder="XXXXXX" class="grow">' +
+      '<div class="card stack s">' +
+      '<span class="lbl">Add someone by code</span>' +
+      '<div class="row g8"><input type="text" id="fc" maxlength="6" autocomplete="off" ' +
+      'autocapitalize="characters" placeholder="XXXXXX" class="grow" aria-label="Friend code">' +
       '<button class="btn primary" id="add">' + A.icon('plus') + 'Add</button></div></div>' +
 
       (f.requests.length
-        ? '<p class="tiny">Requests</p><div class="stack s">' + f.requests.map(function (r) {
+        ? sec('Requests') + '<div class="stack s">' + f.requests.map(function (r) {
             return '<div class="frow"><span class="av-wrap">' + A.av(r.avatar, r.name, 'md') + '</span>' +
               '<span class="grow"><b>' + esc(r.name) + '</b><span class="small muted"> · ' + r.wins + ' wins</span></span>' +
-              '<button class="btn tiny primary" data-acc="' + r.id + '">' + A.icon('check') + '</button>' +
-              '<button class="btn tiny ghost" data-dec="' + r.id + '">' + A.icon('x') + '</button></div>';
+              '<button class="btn tiny primary" data-acc="' + r.id + '" aria-label="Accept">' + A.icon('check') + '</button>' +
+              '<button class="btn tiny ghost" data-dec="' + r.id + '" aria-label="Decline">' + A.icon('x') + '</button></div>';
           }).join('') + '</div>'
         : '') +
 
       (f.sent.length
-        ? '<p class="tiny">Sent</p><div class="stack s">' + f.sent.map(function (r) {
+        ? sec('Sent') + '<div class="stack s">' + f.sent.map(function (r) {
             return '<div class="frow dim"><span class="av-wrap">' + A.av(r.avatar, r.name, 'md') + '</span>' +
               '<span class="grow"><b>' + esc(r.name) + '</b></span>' +
               '<span class="small muted">pending</span></div>';
           }).join('') + '</div>'
         : '') +
 
-      '<p class="tiny">Your list</p>' +
+      sec('Your list', f.list.length ? '<span class="small muted">' + f.list.length + '</span>' : '') +
       (f.list.length
         ? '<div class="stack s">' + f.list.map(function (fr) {
             var busy = fr.room ? (fr.room.phase === 'lobby' ? 'in a lobby' : 'mid-match') : '';
@@ -259,22 +598,24 @@
               (fr.online && fr.room && fr.room.phase === 'lobby'
                 ? '<button class="btn tiny" data-joincode="' + fr.room.code + '">Join</button>' : '') +
               (fr.online && S.room ? '<button class="btn tiny primary" data-inv="' + fr.id + '">Invite</button>' : '') +
-              '<button class="btn tiny ghost danger" data-rm="' + fr.id + '">' + A.icon('x') + '</button>' +
+              '<button class="btn tiny ghost danger" data-rm="' + fr.id + '" aria-label="Remove">' +
+              A.icon('x') + '</button>' +
               '</div>';
           }).join('') + '</div>'
-        : '<div class="card center muted small">Nobody yet. Trade codes and the list fills up.</div>'),
+        : empty('No friends yet', 'Trade friend codes and this list fills up — with live presence, ' +
+                'so you can see who is around.')),
       'friends');
 
-    U.$('[data-back]').onclick = function () { go('hub'); };
+    U.$('[data-back]').onclick = back;
     U.$('#copycode2').onclick = function () {
       if (navigator.clipboard) navigator.clipboard.writeText(me().code || '');
-      toast('Copied');
+      toast('Friend code copied');
     };
     var i = U.$('#fc');
     i.oninput = function () { i.value = i.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); };
     i.onkeydown = function (e) { if (e.key === 'Enter') U.$('#add').click(); };
     U.$('#add').onclick = function () {
-      if (i.value.length !== 6) return toast('Friend codes are six characters');
+      if (i.value.length !== 6) return toast('Friend codes are six characters', 'bad');
       N.send({ t: 'friend.add', code: i.value });
       i.value = '';
     };
@@ -320,20 +661,19 @@
     var onlineFriends = S.friends.list.filter(function (f) { return f.online; });
 
     page(bar('Lobby',
-      '<button class="btn tiny" id="openfriends">' + A.icon('users') + 'Friends</button>' +
-      '<span class="pill on mono">' + esc(r.code) + '</span>') +
+      '<button class="btn tiny" id="openfriends">' + A.icon('users') + 'Invite</button>',
+      (r.mode === 'teams' ? 'Team match' : 'Free-for-all') + ' · best of ' + r.bestOf) +
       '<div class="code-hero" id="share">' +
-      '<div class="tiny">room code — tap to copy</div>' +
+      '<div class="tiny">room code — tap to copy the link</div>' +
       '<div class="bigcode-out">' + esc(r.code) + '</div>' +
-      '<div class="small muted">' + (r.mode === 'teams' ? 'Team match' : 'Free-for-all') +
-      ' · best of ' + r.bestOf + ' · ' + r.puzzles + ' puzzles a round</div></div>' +
+      '<div class="small muted">' + r.puzzles + ' puzzles a round · a wrong tap costs +3s</div></div>' +
       body +
       (host
-        ? '<div class="row g8"><button class="btn grow" id="mode">' +
-          (r.mode === 'teams' ? 'Switch to free-for-all' : 'Switch to teams') + '</button></div>'
+        ? '<button class="btn" id="mode">' +
+          (r.mode === 'teams' ? 'Switch to free-for-all' : 'Switch to teams') + '</button>'
         : '') +
       (onlineFriends.length
-        ? '<p class="tiny">Invite a friend</p><div class="friend-strip">' +
+        ? sec('Invite a friend') + '<div class="friend-strip">' +
           onlineFriends.map(function (f) {
             return '<button class="fs tap" data-inv="' + f.id + '">' + A.av(f.avatar, f.name, 'md') +
               '<span class="nm">' + esc(f.name) + '</span></button>';
@@ -421,7 +761,6 @@
     if (!el || !deadline) return;
     var span = deadline - Date.now();
     if (span <= 0) { el.style.width = '0%'; return; }
-    var t0 = Date.now();
     (function step() {
       if (!document.body.contains(el)) return;
       var left = Math.max(0, deadline - Date.now());
@@ -455,15 +794,14 @@
         var c = A.ident(face.game);
         return '<div class="ff' + (i === f.winner ? ' win' : '') + '" style="--ga:' + c.a + ';--gb:' + c.b + '">' +
           '<b>' + esc(face.name) + '</b><span>' +
-          esc((T.games.get(face.game) || {}).name || face.game) + '</span></div>';
+          esc(gameName(face.game)) + '</span></div>';
       }).join('') + '</div>' +
       '<div class="flip-out" id="out">' +
       '<div class="poster">' + A.poster(f.gameId) + '</div>' +
       '<h2>' + esc(g ? g.name : f.gameId) + '</h2>' +
       '<p class="small muted">' + esc(g ? g.blurb : '') + '</p></div>' +
       '</div>', 'flip');
-    var stage = U.$('.page');
-    U.tint(stage, f.gameId);
+    U.tint(U.$('.page'), f.gameId);
   }
 
   /* --------------------------------------------------------------- tally */
@@ -479,7 +817,7 @@
         var voters = t.votes.filter(function (v) { return v.game === id; });
         return '<div class="trow' + (id === t.gameId ? ' win' : '') + '" style="--ga:' + c.a + ';--gb:' + c.b + '">' +
           '<span class="poster sm">' + A.poster(id) + '</span>' +
-          '<span class="grow"><b>' + esc((T.games.get(id) || {}).name || id) + '</b>' +
+          '<span class="grow"><b>' + esc(gameName(id)) + '</b>' +
           '<span class="track"><i style="width:' + Math.round(n / total * 100) + '%"></i></span></span>' +
           '<span class="voters">' + voters.map(function (v) { return A.av(v.avatar, v.name, 'xs'); }).join('') + '</span>' +
           '<span class="n mono">' + n + '</span></div>';
@@ -596,9 +934,9 @@
           '<span class="ms mono">' + s.score + '</span></div>';
       }).join('') + '</div>' +
       (gains.length
-        ? '<p class="tiny">Unlocked</p><div class="shelf">' + gains.map(function (g) {
+        ? sec('Unlocked') + '<div class="shelf">' + gains.map(function (g) {
             var it = g.item;
-            var nm = it.name || ((T.games.get(it.id) || {}).name) || it.id;
+            var nm = it.name || gameName(it.id);
             return '<div class="item owned pop">' +
               '<span class="ic">' + (it.kind === 'game' ? A.poster(it.id) : (it.icon || '★')) + '</span>' +
               '<span class="nm">' + esc(nm) + '</span>' +
@@ -625,54 +963,88 @@
   }
 
   /* ==================================================================== */
-  /* BOARDS + COLLECTION                                                  */
+  /* LEADERBOARD                                                          */
   /* ==================================================================== */
   function renderBoards() {
     var b = S.boards;
-    if (!b) { page(bar('Leaderboards') + '<div class="card center muted">Loading…</div>');
-      U.$('[data-back]').onclick = function () { go('hub'); }; return; }
+    if (!b) {
+      page(bar('Leaderboard') + '<div class="card center muted">Loading…</div>', 'boards');
+      U.$('[data-back]').onclick = back;
+      return;
+    }
     var tab = S.ctx.tab || 'alltime';
-    var rows = b[tab] || [];
+    var board = b[tab] || { rows: [], you: null, ranked: 0 };
+    var rows = board.rows || [];
+    var you = board.you;
     var blurb = {
       alltime: 'Every duel win you have ever taken.',
       weekly: 'Resets every Monday · ' + b.weekKey + '.',
       season: 'Wins inside season ' + b.seasonKey + ' — ' + b.daysLeft + ' days left.',
       streak: 'Longest run of wins without a loss.'
     }[tab];
-    page(bar('Leaderboards') +
+
+    page(bar('Leaderboard', '', (b.players || 0) + ' players · ' + (b.online || 0) + ' online') +
       '<div class="tabs">' + [['alltime', 'All-time'], ['weekly', 'This week'],
         ['season', 'Season'], ['streak', 'Streak']].map(function (t) {
         return '<button data-tab="' + t[0] + '" aria-selected="' + (tab === t[0]) + '">' + t[1] + '</button>';
       }).join('') + '</div>' +
-      '<p class="small muted">' + blurb + '</p>' +
+
+      /* your standing is the point of a leaderboard when you are not on it */
+      (you
+        ? '<div class="youcard' + (you.rank ? '' : ' unranked') + '">' +
+          '<span class="rk">' + (you.rank ? '#' + you.rank : '—') + '</span>' +
+          A.av(you.avatar, you.name, 'md') +
+          '<span class="grow"><b>Your position</b>' +
+          '<span class="small muted">' +
+          (you.rank
+            ? 'of ' + you.ranked + ' ranked player' + (you.ranked === 1 ? '' : 's') +
+              (you.inTop ? ' · you are on the board below' : '')
+            : 'unranked — win a duel and you are on it') +
+          '</span></span>' +
+          '<span class="val">' + you.value + '</span></div>'
+        : '') +
+
+      '<p class="small muted center">' + blurb + '</p>' +
+
       (rows.length
-        ? '<div class="lb">' + rows.map(function (row, i) {
+        ? '<div class="lb">' + rows.map(function (row) {
             var it = catalogItem(row.title);
-            return '<div class="rowi' + (row.id === me().id ? ' me' : '') + '">' +
-              '<span class="rk">' + (i + 1) + '</span>' +
+            return '<div class="rowi' + (row.id === me().id ? ' me' : '') +
+              (row.rank <= 3 ? ' medal m' + row.rank : '') + '">' +
+              '<span class="rk">' + row.rank + '</span>' +
               A.av(row.avatar, row.name, 'sm') +
               '<span class="grow"><b>' + esc(row.name) + '</b>' +
               (it ? '<span class="small muted"> · ' + it.icon + ' ' + esc(it.name) + '</span>' : '') + '</span>' +
               '<span class="val">' + row.value + '</span></div>';
-          }).join('') + '</div>'
-        : '<div class="card center muted small">Nothing here yet — go win a duel.</div>'), 'boards');
-    U.$('[data-back]').onclick = function () { go('hub'); };
+          }).join('') + '</div>' +
+          (board.ranked > rows.length
+            ? '<p class="small muted center">Showing the top ' + rows.length + ' of ' +
+              board.ranked + '.</p>'
+            : '')
+        : empty('Nobody on this board yet', 'The first duel win puts someone here. It could be yours.')),
+      'boards');
+    U.$('[data-back]').onclick = back;
     wire('[data-tab]', function (n) { go('boards', { tab: n.dataset.tab }); });
   }
 
+  /* ==================================================================== */
+  /* COLLECTION                                                           */
+  /* ==================================================================== */
   function renderCollection() {
     var p = me(), owned = {};
     (p.unlocked || []).forEach(function (id) { owned[id] = true; });
     var season = (S.boards && S.boards.seasonKey) || '—';
     var daysLeft = (S.boards && S.boards.daysLeft) || 0;
+    var totalGames = CATALOG.filter(function (it) { return it.kind === 'game'; }).length;
+    var haveGames = (p.games || []).length;
 
-    function group(kind, title) {
+    function group(kind, title, note) {
       var items = CATALOG.filter(function (it) { return it.kind === kind; });
       if (!items.length) return '';
-      return '<p class="tiny">' + title + '</p><div class="shelf">' + items.map(function (it) {
+      return sec(title, note ? '<span class="small muted">' + note + '</span>' : '') +
+        '<div class="shelf">' + items.map(function (it) {
         var have = !!owned[it.id];
-        var g = T.games.get(it.id);
-        var nm = it.name || (g ? g.name : it.id);
+        var nm = it.name || gameName(it.id);
         var eq = (it.kind === 'theme' && p.theme === it.value) || (it.kind === 'title' && p.title === it.id);
         return '<button class="item ' + (have ? 'owned' : 'locked') + (eq ? ' equipped' : '') + '"' +
           (have && it.kind !== 'game' ? ' data-eq="' + it.id + '"' : '') + '>' +
@@ -700,22 +1072,23 @@
         '<div class="bar"><i style="width:' + (have ? 100 : pct) + '%"></i></div></div>';
     }).join('');
 
-    page(bar('Collection') +
+    page(bar('Collection', '', 'Wins are never spent — every unlock is a threshold') +
       '<div class="card center hero-stat"><div class="n">' + (p.wins || 0) + '</div>' +
-      '<div class="tiny">lifetime wins · never spent</div>' +
+      '<div class="tiny">lifetime wins</div>' +
       '<div class="small muted">' + (p.duels || 0) + ' duels · ' + (p.losses || 0) + ' losses · best streak ' +
       (p.bestStreak || 0) + ((p.forfeits) ? ' · ' + p.forfeits + ' forfeits' : '') + '</div></div>' +
       (nx ? '<div class="card tight"><div class="row between small"><span class="muted">Next: ' +
-        esc(nx.name || (T.games.get(nx.id) || {}).name || nx.id) + '</span>' +
+        esc(nx.name || gameName(nx.id)) + '</span>' +
         '<span class="mono">' + p.wins + '/' + nx.wins + '</span></div>' +
         '<div class="bar"><i style="width:' + Math.min(100, Math.round(p.wins / nx.wins * 100)) + '%"></i></div></div>' : '') +
-      group('game', 'Games') + group('title', 'Titles') + group('theme', 'Themes') +
-      '<p class="tiny">Limited · season ' + esc(season) + ' closes in ' + daysLeft + ' days</p>' +
+      group('game', 'Games', haveGames + ' of ' + totalGames) +
+      group('title', 'Titles') + group('theme', 'Themes') +
+      sec('Limited', 'season ' + esc(season) + ' closes in ' + daysLeft + ' days') +
       '<div class="stack s">' + live + '</div>' +
-      (earned ? '<p class="tiny">Earned badges</p><div class="shelf">' + earned + '</div>' : '') +
+      (earned ? sec('Earned badges') + '<div class="shelf">' + earned + '</div>' : '') +
       '<p class="small muted center">Season badges need those wins inside the window. ' +
       'When it closes, the ones you missed are gone for good.</p>', 'collection');
-    U.$('[data-back]').onclick = function () { go('hub'); };
+    U.$('[data-back]').onclick = back;
     wire('[data-eq]', function (n) { N.send({ t: 'equip', id: n.dataset.eq }); });
   }
 
@@ -723,7 +1096,12 @@
   /* ROUTER                                                               */
   /* ==================================================================== */
   function render() {
-    if (!S.me) return renderSignin();
+    if (!S.me) {
+      applyTheme();
+      if (S.view === 'login') return renderAuth('login');
+      if (S.view === 'register') return renderAuth('register');
+      return renderTitle();
+    }
     applyTheme();
     /* The room owns the screen once a match is live. The one exception is the
        friends list while sitting in a lobby -- that is exactly when you want to
@@ -745,6 +1123,8 @@
     if (S.view === 'join') return renderJoin();
     if (S.view === 'boards') return renderBoards();
     if (S.view === 'collection') return renderCollection();
+    if (S.view === 'account') return renderAccount();
+    if (S.view === 'announce') return renderAnnounce();
     return renderHub();
   }
 
@@ -756,7 +1136,8 @@
   N.on('welcome', function (m) {
     S.me = m.me;
     CATALOG = m.catalog || [];
-    if (S.view === 'signin') S.view = 'hub';
+    if (m.minPassword) S.minPassword = m.minPassword;
+    if (S.view === 'title' || S.view === 'login' || S.view === 'register') S.view = 'hub';
     render();
     var hash = (location.hash || '').replace('#', '').toUpperCase();
     if (hash.length === 4) { N.send({ t: 'room.join', code: hash }); location.hash = ''; }
@@ -766,7 +1147,18 @@
     S.friends = m.friends;
     if (!inMatch() && (S.view === 'friends' || S.view === 'hub' || (S.room && S.room.phase === 'lobby'))) render();
   });
-  N.on('boards', function (m) { S.boards = m.boards; if (S.view === 'boards' && !S.room) render(); });
+  N.on('boards', function (m) {
+    S.boards = m.boards;
+    if (!S.room && (S.view === 'boards' || S.view === 'hub')) render();
+  });
+  N.on('announcements', function (m) {
+    S.inbox = m.inbox || [];
+    if (!inMatch() && S.view === 'hub') render();
+  });
+  N.on('announce.log', function (m) {
+    S.log = { log: m.log || [], players: m.players || [] };
+    if (S.view === 'announce') render();
+  });
   N.on('room', function (m) {
     var wasLobby = S.room && S.room.phase === 'lobby';
     S.room = m.room;
@@ -778,7 +1170,11 @@
   N.on('progress', function (m) { if (S.runner) S.runner.bumpRival(m.id, m.progress); });
   N.on('invite', function (m) { S.invite = m; toast(m.from + ' invited you'); if (!inMatch()) render(); });
   N.on('toast', function (m) { toast(m.message); });
-  N.on('error', function (m) { toast(m.message, 'bad'); });
+  N.on('error', function (m) {
+    toast(m.message, 'bad');
+    /* a refused resume means the session is gone: back to the front door */
+    if (/sign in|session/i.test(m.message || '') && !S.me) go('title');
+  });
   N.on('status', function (st) {
     if (st === 'anon') { S.me = null; S.room = null; }
     var pill = document.querySelector('.pill.net');

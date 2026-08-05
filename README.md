@@ -12,6 +12,32 @@ To play with someone on your Wi-Fi, give them the LAN address the server prints.
 
 ---
 
+## Accounts
+
+**An account is a username and a password, and it lives on the server.** Wins, streaks, unlocks, friends and your friend code are stored against it — so a cleared browser, a new phone or a reinstall costs you nothing but a sign-in.
+
+The client keeps a session token in `localStorage` purely so a refresh mid-match walks straight back into your seat. It is a shortcut into an account that already exists here; it is never the account itself. Losing it means signing in again, nothing more.
+
+| | |
+|---|---|
+| Usernames | 2–16 characters, unique case-insensitively, and what everyone sees |
+| Passwords | 6 characters minimum, hashed with PBKDF2-HMAC-SHA256 (120k iterations, per-account salt) |
+| Sessions | a 24-byte random token; changing your password mints a new one, which signs out every other device |
+| Brute force | six wrong guesses on a name closes it for a minute |
+
+Accounts created before passwords existed keep working — they resume from their stored token, and the app nags them to claim a password until they do, after which they travel like any other.
+
+## Announcements
+
+One account holds the megaphone. From **Announcements** in the hub it can post either:
+
+- **to everyone** — it appears at the top of every player's hub, including players who sign in later, until each of them dismisses it;
+- **to one player** — addressed by name, friend code, or picked off the directory of every account.
+
+Recipients get it live if they are online and on sign-in if they are not. Dismissal is per player. The owner sees a log of everything posted and can delete any of it, which pulls it out of every inbox.
+
+**Who the owner is:** whoever created the first account on the instance. To pin it explicitly — worth doing if the data file has ever been wiped and recreated — set `THINKOFF_OWNER` to your username. Nobody else can post, and the server enforces that, not the client.
+
 ## Hosting it
 
 The repo carries a `render.yaml` blueprint, but the settings matter more than the file — any host works if you give it these three:
@@ -24,7 +50,9 @@ The repo carries a `render.yaml` blueprint, but the settings matter more than th
 
 The server reads `$PORT` and binds `0.0.0.0`, so it needs no arguments. WebSockets go over the same port as the page, and the client picks `wss://` automatically when the page is served over HTTPS.
 
-**One caveat worth knowing before you invite anyone:** most free tiers give a web service an *ephemeral* filesystem, so `server/data.json` — every account, friend code and win — is wiped on each deploy and each spin-down after idling. To keep the record, attach a persistent disk and set `THINKOFF_DATA` to a path on it (for example `/var/data/thinkoff.json`); both are commented into `render.yaml` ready to uncomment. Without a disk, treat a hosted instance as a demo rather than a home for anyone's streak.
+**One caveat worth knowing before you invite anyone:** most free tiers give a web service an *ephemeral* filesystem, so `server/data.json` — every account, password hash, friend code and win — is wiped on each deploy and each spin-down after idling. Now that accounts are the point, that is the difference between a game and a demo. To keep the record, attach a persistent disk and set `THINKOFF_DATA` to a path on it (for example `/var/data/thinkoff.json`); both are commented into `render.yaml` ready to uncomment.
+
+Also: passwords travel in the WebSocket frame, so put a hosted instance behind HTTPS. Every managed host does this for you; a raw `python server/thinkoff.py` on the open internet does not.
 
 ## What a match is
 
@@ -51,19 +79,36 @@ Every account gets a six-character **friend code** the moment it is created. Add
 
 Rooms also have a four-character code and a shareable link (`http://host/#ABCD`).
 
+## Leaderboards
+
+Four boards — all-time, this week, this season, longest streak — and each one carries **your own standing**, pinned above the table: your rank, your value, and how many players you are being ranked against. The visible table is the top 25; the point of `you` is the player sitting at 140th, who otherwise opens a leaderboard and learns nothing about themselves.
+
+The weekly board resets every Monday and the streak board rewards peak form, so a player with 90 wins from 100 matches has boards to top even while someone with 400 from 800 owns the all-time list.
+
+## The screens
+
+```
+title      the front door — sign in, create an account, or go straight to solo
+login / register / account
+hub        one identity card, three ways to start a match, six labelled tiles
+friends · join by code · leaderboard · collection · announcements · how to play
+lobby → select → flip/tally → countdown → play → round → over
+solo       practice and the daily challenge, no account required
+```
+
+Every screen that is not the hub opens with the same bar — back button, title, one line of context — and every one of them wires that back button. Every list has an empty state, every form the same label/hint anatomy.
+
 ## The seven decisions
 
 | # | Decision | Where it lives |
 |---|---|---|
 | 1 | Coin flip at two players, vote at three or more | `server/thinkoff.py` — `Room.close_select()` |
-| 2 | Four boards — all-time, this week, this season, longest streak | `server/thinkoff.py` — `boards()` |
+| 2 | Four boards, each carrying the viewer's own rank | `server/thinkoff.py` — `boards()` |
 | 3 | Solo is a separate track that cannot reach the record | `js/store.js` (localStorage only) |
 | 4 | One universal win rule: same seeded puzzles, fastest total | `js/rng.js`, the `build(rng, level)` contract in `js/games.js` |
 | 5 | Forfeit = loss for the quitter, **no win for the opponent** | `server/thinkoff.py` — `award_forfeit()`, `Room.remove()` |
 | 6 | Limited editions need N wins **inside a season window**, then they're gone | `server/thinkoff.py` — `claim_limited()`, 28-day seasons |
 | 7 | Square core play area, chrome reflows around it | `css/style.css` — `.stage` / `.play-wrap` / `.play` |
-
-**On #2:** the weekly board resets every Monday and the streak board rewards peak form, so a player with 90 wins from 100 matches has boards to top even while someone with 400 from 800 owns the all-time list.
 
 **On #3:** solo is not merely *policed*, it is *unreachable*. Practice and the daily challenge live in `localStorage` on the client, and the client has no way to write a win — the server only ever increments one from `Room.finish_match()`. There is no code path from a solo run to the leaderboard to audit.
 
@@ -75,16 +120,16 @@ Rooms also have a four-character code and a shareable link (`http://host/#ABCD`)
 
 There are no image files. Everything is generated:
 
-- **Each game owns a two-stop gradient** (`js/art.js` → `IDENT`) plus a hand-drawn SVG poster of what its puzzle looks like. The identity flows through `--ga` / `--gb` into the game's card, its poster, the countdown, the tiles you tap and the round-result banner — so a match reads as a sequence of colours rather than six grey screens.
+- **Each game owns a two-stop gradient** (`js/art.js` → `IDENT`) plus a hand-drawn SVG poster of what its puzzle looks like. The identity flows through `--ga` / `--gb` into the game's card, its poster, the countdown, the tiles you tap and the round-result banner — so a match reads as a sequence of colours rather than twenty-four grey screens.
 - **Avatars are seeded SVG**: a mirrored 5×5 identicon over a gradient, deterministic from one integer, so the same player wears the same face on every device without the server shipping an image. Tap yours to reroll it.
 - The **coin** is a real 3D CSS flip with both players' avatars on its faces; the spin count comes down the wire so every screen lands on the same side at the same moment.
-- Confetti on a win, an animated aurora backdrop, and five unlockable themes (`core`, `ember`, `neon`, `aqua`, `mono`).
+- Confetti on a win, an animated aurora backdrop, and six unlockable themes (`core`, `ember`, `neon`, `aqua`, `mono`, `sand`).
 
 ## Games
 
-Three are unlocked from the start; the rest are proof-of-achievement unlocks. Gating is enforced **on the server** — `Room.pool()` is the union of what everyone in the room has earned, so a veteran can show a rookie something new, and a patched client still cannot pick a game nobody has unlocked.
+Four are unlocked from the start; the rest are proof-of-achievement unlocks. Gating is enforced **on the server** — `Room.pool()` is the union of what everyone in the room has earned, so a veteran can show a rookie something new, and a patched client still cannot pick a game nobody has unlocked.
 
-Twelve games, on a ladder that keeps unlocking for the first 35 wins.
+Twenty-four games, on a ladder that keeps unlocking for the first 55 wins.
 
 | Game | Reads | Unlocks at |
 |---|---|---|
@@ -92,18 +137,30 @@ Twelve games, on a ladder that keeps unlocking for the first 35 wins.
 | Sum Pair — exactly one pair hits the target | arithmetic | start |
 | Order Up — tap every number, smallest to largest | sequencing | start |
 | Twin Tiles — exactly two tiles match, find the pair | scanning | start |
+| Count Up — how many of that shape are on the board | counting | 2 wins |
 | Next Glyph — the pattern turns and counts | pattern | 3 wins |
+| Spot the Change — two grids, one cell apart | comparison | 4 wins |
 | Ink Test — tap the ink colour, never the word | interference | 5 wins |
+| Quick Math — one line of arithmetic, four answers | calculation | 6 wins |
 | Series — four numbers, one rule, what comes fifth | reasoning | 8 wins |
 | Mirror Match — flip the pattern left-to-right in your head | spatial | 10 wins |
+| Grid Ref — read the coordinate, tap the square | coordinates | 12 wins |
+| Odd One Out — three cards agree, one breaks the rule | categorisation | 14 wins |
 | Arrow Hop — start on the ring and follow the arrows | tracking | 15 wins |
+| Set Match — two conditions at once, one tile satisfies both | set logic | 18 wins |
 | Spin Match — same shape turned; reflections don't count | rotation | 20 wins |
+| Clock Read — read the hands | dials | 22 wins |
 | Truth Grid — exactly one speaker lies | deduction | 25 wins |
+| Fractions — four bars, which is biggest | proportion | 28 wins |
+| Flash Grid — the pattern shows for a moment, then pick it out | memory | 30 wins |
 | Scales — two balanced scales fix every weight | inference | 35 wins |
+| Cipher — a key turns symbols into digits, decode the row | substitution | 40 wins |
+| Anagram — the letters are shuffled, which word do they make | language | 45 wins |
+| Logic Chain — a chain of comparisons fixes the order | ordering | 55 wins |
 
-They're deliberately spread across different faculties, because a duel where every game rewards the same knack is really one game played five times. Ink Test punishes reading; Scales punishes guessing; Arrow Hop punishes losing your place. Difficulty also climbs *within* a round — the five puzzles run from level 0 to level 4, so grids grow, shades narrow and rules gain a second step.
+They're deliberately spread across different faculties, because a duel where every game rewards the same knack is really one game played five times. Ink Test punishes reading; Scales punishes guessing; Arrow Hop punishes losing your place; Flash Grid punishes looking away. Difficulty also climbs *within* a round — the five puzzles run from level 0 to level 4, so grids grow, shades narrow, decoys crowd the answer and rules gain a second step.
 
-Plus titles (1/10/30/75 wins), themes (5/15/25/40 wins), and two season badges (15 and 40 wins **within** the current season).
+Plus titles (1/10/30/75/150 wins), themes (5/15/25/40/60 wins), and two season badges (15 and 40 wins **within** the current season).
 
 In solo, nothing is locked — it is the onboarding funnel, so you learn a game there before you meet it in a match.
 
@@ -112,18 +169,21 @@ In solo, nothing is locked — it is the onboarding funnel, so you learn a game 
 ```
 render.yaml          deploy blueprint — Python runtime, empty build, $PORT start
 requirements.txt     deliberately empty; it exists so hosts detect Python
-server/thinkoff.py   HTTP + WebSocket server, accounts, friends, rooms, match engine, the record
-server/data.json     created on first run — accounts and results (gitignored; override with $THINKOFF_DATA)
+server/thinkoff.py   HTTP + WebSocket server, accounts, friends, rooms, match engine,
+                     announcements, the record
+server/data.json     created on first run — accounts and results (gitignored; override
+                     with $THINKOFF_DATA)
 index.html
 css/style.css        themes, the square-play-area rule, every component
 js/rng.js            seeded generation — the reason a match is fair
-js/art.js            colour identities, SVG posters, avatars, coin, confetti
-js/ui.js             page frame, toasts, and the one play surface every mode uses
-js/games.js          the six minigames
+js/art.js            colour identities, SVG posters, avatars, coin, confetti, icons
+js/ui.js             page frame, form fields, empty states, and the one play surface
+js/games.js          the twenty-four minigames
 js/store.js          localStorage — solo only, structurally cannot reach the record
-js/net.js            the socket: reconnect and resume into your seat
-js/online.js         sign-in, friends, lobby, flip/vote, live match, results
-js/app.js            router + the solo lane
+js/net.js            the socket: register, login, reconnect and resume into your seat
+js/online.js         title, accounts, friends, lobby, flip/vote, live match, results,
+                     leaderboards, announcements
+js/app.js            router + the solo lane + how to play
 test/                three harnesses, below
 ```
 
@@ -131,9 +191,10 @@ test/                three harnesses, below
 
 One WebSocket at `/ws`, JSON both ways, `t` is the message type.
 
-Client → server: `hello` `rename` `avatar` `equip` `boards.get` `profile.get` `friend.add` `friend.accept` `friend.decline` `friend.remove` `friend.invite` `room.create` `room.join` `room.leave` `room.team` `room.start` `room.rematch` `choose` `progress` `done` `forfeit` `ping`
+Client → server, before signing in: `register` `login` `hello`
+Client → server, after: `rename` `password.set` `avatar` `equip` `boards.get` `profile.get` `friend.add` `friend.accept` `friend.decline` `friend.remove` `friend.invite` `announce.get` `announce.send` `announce.dismiss` `announce.delete` `room.create` `room.join` `room.leave` `room.team` `room.start` `room.rematch` `choose` `progress` `done` `forfeit` `ping`
 
-Server → client: `welcome` `profile` `friends` `boards` `room` `progress` `invite` `toast` `error` `pong`
+Server → client: `welcome` `profile` `token` `friends` `boards` `announcements` `announce.log` `room` `progress` `invite` `toast` `error` `pong`
 
 `room` carries the entire room state including its phase (`lobby` → `select` → `flip`/`tally` → `countdown` → `play` → `round` → `over`). The client is a pure function of that message; it decides nothing.
 
@@ -152,7 +213,8 @@ def({
 `build` must be a pure function of the seed — that is what makes the match fair. `render` calls `api.solve()` exactly once when the puzzle is correct and `api.miss(el)` for a wrong tap. Then:
 
 1. add a colour identity and a poster to `IDENT` / `POSTER` in `js/art.js`,
-2. add an entry to `CATALOG` in `server/thinkoff.py` with the win threshold.
+2. add an entry to `CATALOG` in `server/thinkoff.py` with the win threshold, in ascending order,
+3. add a branch (or a row in `OPTION_ROW`) to `test/headless.js` — a game with no play-through branch fails the suite rather than going quietly untested.
 
 Layout, timing, scoring, colour and the whole match flow come for free.
 
@@ -164,14 +226,24 @@ python3 test/server_test.py
 /System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc test/render.js
 ```
 
-Run from the project root. 122 + 16392 + 71 checks.
+Run from the project root. 208 + 31608 + 109 checks.
 
-- **`test/server_test.py`** drives the match engine directly with the phase timers under manual control: the coin lands on both sides across 60 flips and only ever on a game somebody proposed; a majority vote wins and a 2–2 tie reaches both tied games across 40 breaks; the lower *combined* time wins a team round even when the losing side has the single fastest player; a round win writes nothing and only `finish_match` writes a win; a forfeit costs the quitter and leaves the opponent's record byte-identical; locked games are refused; badges are season-stamped and survive rollover. It also parses `js/games.js` and fails if the client and the server disagree about which games exist — adding one to a single side is otherwise a silent bug.
-- **`test/headless.js`** stubs a minimal DOM and checks seeded determinism plus per-game puzzle invariants across 300 seeds: Sum Pair has exactly one valid pair, Truth Grid exactly one consistent solution, Mirror Match's answer really is the mirror, Order Up is strictly sorted, Twin Tiles has exactly one duplicated pattern, Ink Test's word never names its own ink, Series' answer actually continues its rule, Arrow Hop's trail stays on the board and ends where the answer says, Spin Match's answer is a rotation and no decoy is, and both of Scales' clues balance. Then a full render-and-solve of every game at every difficulty — including that a wrong tap misses rather than ends the puzzle — the solo store's rules, and that art is deterministic and every game has a distinct colour.
-- **`test/render.js`** runs the real UI modules against a DOM stub and pushes every server phase through the router — lobby, both selection mechanisms, coin, tally, countdown, all six games in play, round results, four match endings, and the whole solo lane — failing on any throw. It is the cheap substitute for clicking through the app by hand.
+- **`test/server_test.py`** drives the match engine and the protocol directly, with the phase timers under manual control. The match rules: the coin lands on both sides across 60 flips and only ever on a game somebody proposed; a majority vote wins and a 2–2 tie reaches both tied games across 40 breaks; the lower *combined* time wins a team round even when the losing side has the single fastest player; a round win writes nothing and only `finish_match` writes a win; a forfeit costs the quitter and leaves the opponent's record byte-identical; locked games are refused; badges are season-stamped and survive rollover. The accounts: a password is never stored in the clear and never echoed back, a fresh connection with no token reaches the same record, a bad name and a bad password are indistinguishable, a changed password invalidates the old token, a legacy account can claim one, and a burst of wrong guesses is throttled. The boards: every player gets their own rank, an unranked player gets a row anyway, and a long board is trimmed with the total reported. The announcements: only the owner can post, a private note reaches exactly one inbox, dismissal is per player, deletion clears every inbox, and `THINKOFF_OWNER` moves the megaphone. It also parses `js/games.js` and fails if the client and the server disagree about which games exist.
+- **`test/headless.js`** stubs a minimal DOM and checks seeded determinism plus per-game puzzle invariants across 300 seeds — for every one of the 24 games. Sum Pair has exactly one valid pair; Truth Grid exactly one consistent solution; Odd One Out has exactly one property that splits three-to-one, so there is never a second defensible answer; Set Match has exactly one tile satisfying both halves; Quick Math's printed sum is evaluated and must equal its answer; Grid Ref's label and square agree, rows counted from the bottom; Flash Grid's decoys all have the same number of lit cells, so it stays a memory test rather than a counting one; Cipher's key really decodes to the answer; Anagram's letters are the word shuffled and never already it; Logic Chain's facts are closed transitively and must fix exactly one extreme. Then a full render-and-solve of every game at every difficulty — including that a wrong tap misses rather than ends the puzzle — the solo store's rules, and that art is deterministic and every game has a distinct colour.
+- **`test/render.js`** runs the real UI modules against a DOM stub and pushes every screen through the router — title, sign-in, create-account, hub with and without announcements, the account screen, the owner's composer in every state (and a non-owner being turned away), all four boards including an empty one and an unranked player, lobby, both selection mechanisms, coin, tally, countdown, all twenty-four games in play, round results, four match endings, and the whole solo lane — failing on any throw. It is the cheap substitute for clicking through the app by hand.
 
 ## Known limits
 
 - **Times are measured client-side.** The server clamps them (nobody solves five puzzles in 600ms), owns the seeds and the ordering, and is the only thing that writes to the record — but a determined cheat could still under-report a time. Closing that properly means validating solves server-side, and the seam is already there: `build()` is a pure function of a seed the server already knows.
 - **`server/data.json` is the whole database.** Fine for a circle of friends; swap out `Database` if it outgrows that.
+- **There is no password reset.** No email address is collected, so there is nobody to send one to. Whoever runs the server can set one by hand — stop it first, or the running process will write the old record back over you:
+
+  ```
+  THINKOFF_DATA=/path/to/data.json python3 -c "
+  import sys; sys.path.insert(0, 'server'); import thinkoff as t
+  p = t.DB.by_name('TheUsername'); p['pw'] = t.hash_password('temporary1')
+  t.DB.save(); print('reset', p['name'])"
+  ```
+
+  Then start the server again and have them sign in with `temporary1` and change it. Clearing `pw` instead does *not* work: a passwordless account can only be resumed from a browser that still holds its session token.
 - **One process, one thread per connection.** Comfortable for dozens of concurrent rooms, not thousands.

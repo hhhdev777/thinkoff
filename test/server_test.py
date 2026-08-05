@@ -14,6 +14,7 @@ Room directly -- no sockets -- and asserts the rules that matter:
     python3 test/server_test.py
 """
 
+import json
 import os
 import re
 import sys
@@ -372,6 +373,295 @@ ok(TK.DB.by_id(d[2]["id"])["forfeits"] == 1, "the leaver forfeits")
 ok(TK.DB.by_id(d[0]["id"])["wins"] == 0, "the remaining players gain nothing from a walkout")
 ok(len(r.live()) == 2 and r.view()["selectMode"] == "flip",
    "a three-way that drops to two should switch to the coin")
+
+
+# --------------------------------------------------------------------------
+# 10. accounts: a name and a password, held here
+#
+# This is the whole point of the rewrite -- a record has to survive a cleared
+# browser, so the client's token can only ever be a shortcut back into an
+# account that already exists on this side.
+# --------------------------------------------------------------------------
+class FakeConn:
+    """Collects what the server would have written to a socket."""
+
+    def __init__(self):
+        self.sent = []
+
+    def send_json(self, obj):
+        self.sent.append(obj)
+
+    def last(self, kind):
+        for m in reversed(self.sent):
+            if m.get("t") == kind:
+                return m
+        return None
+
+    def kinds(self):
+        return [m.get("t") for m in self.sent]
+
+
+def session():
+    c = FakeConn()
+    s = TK.Session(c)
+    return s, c
+
+
+def signed_in(name, password="hunter2"):
+    s, c = session()
+    s.handle({"t": "register", "name": name, "password": password})
+    return s, c
+
+
+reset_db()
+s1, c1 = session()
+s1.handle({"t": "register", "name": "Nadia", "password": "hunter2"})
+ok(s1.player is not None, "register should sign the connection in")
+ok(c1.last("welcome") is not None, "register should reply with a welcome")
+ok(c1.last("welcome")["me"]["hasPassword"] is True, "a registered account has a password")
+ok(len(c1.last("welcome")["me"]["token"]) >= 32, "a session token should be long and random")
+nadia_token = c1.last("welcome")["me"]["token"]
+ok(TK.DB.by_name("nadia")["id"] == s1.pid, "names must resolve case-insensitively")
+ok(TK.DB.data["players"][s1.pid]["pw"]["hash"] != "hunter2", "the password must not be stored as text")
+ok("hunter2" not in json.dumps(TK.DB.data), "the raw password leaked into the database")
+
+# the password is what makes an account portable: a brand-new connection, no
+# token at all, gets back into the same record
+s2, c2 = session()
+s2.handle({"t": "login", "name": "Nadia", "password": "hunter2"})
+ok(s2.pid == s1.pid, "a login from a fresh device must reach the same account")
+
+s3, c3 = session()
+s3.handle({"t": "login", "name": "Nadia", "password": "wrong"})
+ok(s3.player is None, "a wrong password must not sign anyone in")
+ok(c3.last("error") is not None, "a wrong password should answer with an error")
+ok("wrong" not in (c3.last("error")["message"] or ""), "an error must not echo the attempt")
+
+s4, c4 = session()
+s4.handle({"t": "login", "name": "Nobody", "password": "hunter2"})
+ok(s4.player is None, "an unknown name must not sign anyone in")
+ok(c4.last("error")["message"] == c3.last("error")["message"],
+   "a bad name and a bad password must be indistinguishable")
+
+# names are unique, and the check is case-insensitive
+s5, c5 = session()
+s5.handle({"t": "register", "name": "NADIA", "password": "hunter2"})
+ok(s5.player is None and "taken" in c5.last("error")["message"],
+   "a name should not be claimable twice in a different case")
+s6, c6 = session()
+s6.handle({"t": "register", "name": "x", "password": "hunter2"})
+ok(s6.player is None, "a one-character name must be refused")
+s7, c7 = session()
+s7.handle({"t": "register", "name": "Shorty", "password": "abc"})
+ok(s7.player is None and str(TK.MIN_PASSWORD) in c7.last("error")["message"],
+   "a short password must be refused, and the rule stated")
+
+# nothing but hello/register/login before a sign-in
+s8, c8 = session()
+s8.handle({"t": "room.create", "mode": "ffa"})
+ok(c8.last("error")["message"] == "Sign in first", "a stranger must not be able to open a room")
+s8.handle({"t": "boards.get"})
+ok(len([m for m in c8.sent if m.get("t") == "error"]) == 2, "a stranger must not read the boards")
+
+# a session token resumes; a made-up one does not
+s9, c9 = session()
+s9.handle({"t": "hello", "token": nadia_token})
+ok(s9.pid == s1.pid, "a stored token should walk straight back in")
+s10, c10 = session()
+s10.handle({"t": "hello", "token": "deadbeef" * 6})
+ok(s10.player is None and "sign in" in c10.last("error")["message"].lower(),
+   "an unknown token must be refused, not silently accepted")
+s11, c11 = session()
+s11.handle({"t": "hello"})
+ok(s11.player is None, "hello with no token must not create an account")
+ok(len(TK.DB.data["players"]) == 1, "signing in must never mint an extra account")
+
+# changing the password rotates the token, so other devices drop out
+s1.handle({"t": "password.set", "current": "hunter2", "next": "newpass1"})
+new_token = c1.last("token")["token"]
+ok(new_token != nadia_token, "changing a password must mint a new token")
+s12, c12 = session()
+s12.handle({"t": "hello", "token": nadia_token})
+ok(s12.player is None, "the old token must stop working after a password change")
+s13, c13 = session()
+s13.handle({"t": "login", "name": "Nadia", "password": "newpass1"})
+ok(s13.pid == s1.pid, "the new password must work")
+s1.handle({"t": "password.set", "current": "wrong", "next": "hacked00"})
+ok(c1.last("error") is not None, "changing a password must need the current one")
+s14, c14 = session()
+s14.handle({"t": "login", "name": "Nadia", "password": "hacked00"})
+ok(s14.player is None, "a refused password change must not have gone through")
+
+# an account made before passwords existed can claim one, then travel
+legacy = TK.DB.create_player("Oldtimer")
+ok(legacy["pw"] is None, "the legacy path should make an account with no password")
+s15, c15 = session()
+s15.handle({"t": "login", "name": "Oldtimer", "password": "anything"})
+ok(s15.player is None, "a passwordless account must not be claimable by guessing")
+s16, c16 = session()
+s16.handle({"t": "hello", "token": legacy["token"]})
+ok(s16.pid == legacy["id"], "a legacy account should still resume from its token")
+ok(c16.last("welcome")["me"]["hasPassword"] is False, "the client must be told a password is missing")
+s16.handle({"t": "password.set", "next": "claimed1"})
+s17, c17 = session()
+s17.handle({"t": "login", "name": "Oldtimer", "password": "claimed1"})
+ok(s17.pid == legacy["id"], "a claimed legacy account should sign in like any other")
+
+# renaming keeps the account reachable under the new name only
+s17.handle({"t": "rename", "name": "Renamed"})
+ok(TK.DB.by_name("Renamed")["id"] == legacy["id"], "a rename must reindex the account")
+ok(TK.DB.by_name("Oldtimer") is None, "the old name must be released")
+
+# repeated wrong guesses shut the door for a while
+TK.THROTTLE.clear()
+for _ in range(TK.THROTTLE_MAX):
+    sx, cx = session()
+    sx.handle({"t": "login", "name": "Nadia", "password": "nope"})
+sx, cx = session()
+sx.handle({"t": "login", "name": "Nadia", "password": "newpass1"})
+ok(sx.player is None and "attempts" in cx.last("error")["message"],
+   "a burst of wrong guesses should be throttled even if the next one is right")
+TK.THROTTLE.clear()
+sx, cx = session()
+sx.handle({"t": "login", "name": "Nadia", "password": "newpass1"})
+ok(sx.pid == s1.pid, "the throttle must clear, not lock an account out for good")
+
+# and the record itself survives a sign-out: it was never in the browser
+p = TK.DB.by_id(s1.pid)
+TK.award_win(p)
+TK.award_win(p)
+s18, c18 = session()
+s18.handle({"t": "login", "name": "Nadia", "password": "newpass1"})
+ok(c18.last("welcome")["me"]["wins"] == 2, "wins must follow the account, not the device")
+
+# --------------------------------------------------------------------------
+# 11. the leaderboard tells every player where they stand
+# --------------------------------------------------------------------------
+reset_db()
+lead = [mk("L%d" % i) for i in range(4)]
+for i, p in enumerate(lead):
+    for _ in range(i):                      # 0, 1, 2 and 3 wins
+        TK.award_win(TK.DB.by_id(p["id"]))
+
+top = TK.boards(TK.DB.by_id(lead[3]["id"]))
+ok([r["name"] for r in top["alltime"]["rows"]] == ["L3", "L2", "L1"], "board order")
+ok([r["rank"] for r in top["alltime"]["rows"]] == [1, 2, 3], "rows must carry their rank")
+ok(top["alltime"]["you"]["rank"] == 1, "the leader should be told they are first")
+ok(top["alltime"]["you"]["inTop"] is True, "a player on the visible board should be flagged")
+ok(top["alltime"]["ranked"] == 3, "only players with a win are ranked")
+ok(top["players"] == 4, "the board should report how many accounts exist")
+
+mid = TK.boards(TK.DB.by_id(lead[1]["id"]))
+ok(mid["alltime"]["you"]["rank"] == 3 and mid["alltime"]["you"]["value"] == 1,
+   "a mid-table player should get their own rank and value")
+
+# the point of `you`: a player with nothing still gets a row rather than a void
+none = TK.boards(TK.DB.by_id(lead[0]["id"]))
+ok(none["alltime"]["you"]["rank"] is None, "an unranked player has no rank")
+ok(none["alltime"]["you"]["value"] == 0, "an unranked player still gets their value")
+ok(none["alltime"]["you"]["ranked"] == 3, "an unranked player is told what they are up against")
+ok(none["streak"]["you"] is not None, "every board must carry a `you`")
+ok(TK.boards()["alltime"]["you"] is None, "an anonymous board request has no `you`")
+
+# a big field is trimmed to the top rows, and the rest are told the total
+reset_db()
+crowd = [mk("C%02d" % i) for i in range(TK.BOARD_TOP + 6)]
+for i, p in enumerate(crowd):
+    TK.DB.by_id(p["id"])["wins"] = i + 1
+last = TK.boards(TK.DB.by_id(crowd[0]["id"]))
+ok(len(last["alltime"]["rows"]) == TK.BOARD_TOP, "a long board should be trimmed")
+ok(last["alltime"]["you"]["rank"] == len(crowd), "the bottom player should still be ranked")
+ok(last["alltime"]["you"]["inTop"] is False, "a player off the visible board must be flagged")
+
+# --------------------------------------------------------------------------
+# 12. announcements: one account holds the megaphone
+# --------------------------------------------------------------------------
+reset_db()
+owner_s, owner_c = signed_in("Founder")
+other_s, other_c = signed_in("Player2")
+third_s, third_c = signed_in("Player3")
+
+ok(TK.is_owner(owner_s.player), "the first account created should own the megaphone")
+ok(not TK.is_owner(other_s.player), "a later account must not own it")
+ok(owner_c.last("welcome")["me"]["owner"] is True, "the owner should be told so")
+ok(other_c.last("welcome")["me"]["owner"] is False, "everyone else should be told they are not")
+
+other_s.handle({"t": "announce.send", "scope": "all", "text": "I am in charge now"})
+ok("Only the owner" in other_c.last("error")["message"], "a non-owner must not post")
+ok(len(TK.DB.announcements()) == 0, "a refused announcement must not be stored")
+
+owner_s.handle({"t": "announce.send", "scope": "all", "text": "Season two starts Monday."})
+ok(len(TK.DB.announcements()) == 1, "a public announcement should be stored")
+ok(len(TK.inbox(other_s.player)) == 1, "a public announcement reaches another player")
+ok(len(TK.inbox(third_s.player)) == 1, "a public announcement reaches everyone")
+ok(TK.inbox(other_s.player)[0]["fromName"] == "Founder", "an announcement carries its author")
+
+owner_s.handle({"t": "announce.send", "scope": "direct",
+                "to": other_s.pid, "text": "Nice duel yesterday."})
+ok(len(TK.inbox(other_s.player)) == 2, "a private note should land for its recipient")
+ok(len(TK.inbox(third_s.player)) == 1, "a private note must not reach anyone else")
+ok([a["text"] for a in TK.inbox(third_s.player)] == ["Season two starts Monday."],
+   "the wrong player can see a private note")
+
+# dismissing is per player and permanent
+first_id = TK.DB.announcements()[0]["id"]
+other_s.handle({"t": "announce.dismiss", "id": first_id})
+ok(len(TK.inbox(other_s.player)) == 1, "a dismissed announcement should not come back")
+ok(len(TK.inbox(third_s.player)) == 1, "one player dismissing must not clear it for another")
+
+# a private note can be addressed by friend code or by name, not just by id
+owner_s.handle({"t": "announce.send", "scope": "direct",
+                "to": third_s.player["code"], "text": "By code."})
+ok(TK.inbox(third_s.player)[0]["text"] == "By code.", "a friend code should address a note")
+owner_s.handle({"t": "announce.send", "scope": "direct", "to": "Player3", "text": "By name."})
+ok(TK.inbox(third_s.player)[0]["text"] == "By name.", "a name should address a note")
+owner_s.handle({"t": "announce.send", "scope": "direct", "to": "ghost", "text": "?"})
+ok("No such player" in owner_c.last("error")["message"], "an unknown recipient must be refused")
+
+owner_s.handle({"t": "announce.send", "scope": "all", "text": ""})
+ok("Write something" in owner_c.last("error")["message"], "an empty announcement must be refused")
+owner_s.handle({"t": "announce.send", "scope": "all", "text": "x" * (TK.ANNOUNCE_MAX + 1)})
+ok(str(TK.ANNOUNCE_MAX) in owner_c.last("error")["message"], "an overlong announcement must be refused")
+
+# only the owner sees the log and the directory it needs to address a note
+owner_s.handle({"t": "announce.get"})
+log = owner_c.last("announce.log")
+ok(log is not None and len(log["log"]) == 4, "the owner should see everything posted")
+ok(log["log"][0]["created"] >= log["log"][-1]["created"], "the log should be newest first")
+ok({p["name"] for p in log["players"]} == {"Founder", "Player2", "Player3"},
+   "the owner's directory should list every account")
+other_s.handle({"t": "announce.get"})
+ok(other_c.last("announce.log") is None, "a non-owner must not receive the log")
+ok(other_s.directory() == [], "a non-owner must not receive the directory")
+
+# deleting pulls it out of everyone's inbox
+target = [a for a in TK.DB.announcements() if a["text"] == "By name."][0]
+other_s.handle({"t": "announce.delete", "id": target["id"]})
+ok("Only the owner" in other_c.last("error")["message"], "a non-owner must not delete")
+owner_s.handle({"t": "announce.delete", "id": target["id"]})
+ok(all(a["id"] != target["id"] for a in TK.DB.announcements()), "the owner should be able to delete")
+ok(all(a["text"] != "By name." for a in TK.inbox(third_s.player)),
+   "a deleted announcement must leave the inboxes too")
+
+# THINKOFF_OWNER moves the megaphone without touching the record
+TK.OWNER_NAME = "Player2"
+ok(TK.is_owner(other_s.player), "THINKOFF_OWNER should be able to name the owner")
+ok(not TK.is_owner(owner_s.player), "pinning an owner should displace the founder")
+TK.OWNER_NAME = ""
+ok(TK.is_owner(owner_s.player), "clearing the pin should return it to the founder")
+
+# a record restored from before the flag existed still has exactly one owner
+for pl in TK.DB.data["players"].values():
+    pl.pop("owner", None)
+ok(TK.owner_id() == owner_s.pid, "the oldest account should own it when no flag survives")
+
+# the store keeps only so much history
+reset_db()
+big_s, big_c = signed_in("Founder2")
+for i in range(TK.ANNOUNCE_KEEP + 10):
+    big_s.handle({"t": "announce.send", "scope": "all", "text": "post %d" % i})
+ok(len(TK.DB.announcements()) == TK.ANNOUNCE_KEEP, "the announcement log must be capped")
+ok(len(TK.inbox(big_s.player)) == TK.ANNOUNCE_SHOW, "an inbox shows a bounded number at a time")
 
 print(("FAILED %d/%d checks" % (CHECKS[1], CHECKS[0])) if CHECKS[1]
       else ("PASS %d checks" % CHECKS[0]))

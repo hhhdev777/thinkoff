@@ -137,11 +137,27 @@ var ME = {
   limited: { 'sigil@S7': '2026-06-01' },
   unlocked: ['odd-tile', 'sum-pair', 'order-up', 'next-glyph', 'title-rookie', 'title-duelist', 'theme-ember'],
   games: ['odd-tile', 'sum-pair', 'order-up', 'next-glyph'],
-  nextUnlock: { id: 'mirror-match', kind: 'game', wins: 10 }
+  nextUnlock: { id: 'mirror-match', kind: 'game', wins: 10 },
+  owner: false, hasPassword: true, created: 1750000000000
 };
+function board(rows, you, ranked) {
+  return { rows: rows, you: you, ranked: ranked === undefined ? rows.length : ranked };
+}
 
-/* ---- 1. signed-out ----------------------------------------------------- */
-attempt('sign-in screen', function () { T.online.go('signin'); });
+/* ---- 1. signed out: the front door and the account lane ---------------- */
+attempt('title screen', function () { S.me = null; T.online.go('title'); });
+attempt('sign in', function () { T.online.go('login'); });
+attempt('create an account', function () { T.online.go('register'); });
+attempt('sign-in submit with an empty form', function () {
+  T.online.go('login');
+  T.ui.$('#go').onclick();
+});
+attempt('create-account submit', function () {
+  T.online.go('register');
+  var nm = T.ui.$('#nm'), pw = T.ui.$('#pw'), pw2 = T.ui.$('#pw2');
+  nm.value = 'Nadia'; pw.value = 'hunter2!'; pw2.value = 'hunter2!';
+  T.ui.$('#go').onclick();
+});
 
 /* ---- 2. signed-in, no room -------------------------------------------- */
 S.me = ME;
@@ -155,11 +171,19 @@ S.friends = {
   sent: [{ id: 'p5', name: 'Eve', avatar: 10 }]
 };
 S.boards = {
-  alltime: [{ id: 'p1', name: 'Ada', avatar: 42, title: 'title-duelist', value: 12 }],
-  weekly: [{ id: 'p1', name: 'Ada', avatar: 42, title: null, value: 3 }],
-  season: [{ id: 'p1', name: 'Ada', avatar: 42, title: null, value: 7 }],
-  streak: [],
-  seasonKey: 'S8', weekKey: '2026-W32', daysLeft: 11
+  alltime: board([{ id: 'p1', name: 'Ada', avatar: 42, title: 'title-duelist', value: 12, rank: 1 }],
+                 { id: 'p1', name: 'Ada', avatar: 42, title: 'title-duelist', value: 12,
+                   rank: 1, ranked: 9, inTop: true }, 9),
+  weekly: board([{ id: 'p2', name: 'Bo', avatar: 7, title: null, value: 9, rank: 1 }],
+                { id: 'p1', name: 'Ada', avatar: 42, title: null, value: 3,
+                  rank: 41, ranked: 120, inTop: false }, 120),
+  season: board([{ id: 'p1', name: 'Ada', avatar: 42, title: null, value: 7, rank: 1 }],
+                { id: 'p1', name: 'Ada', avatar: 42, title: null, value: 7,
+                  rank: 1, ranked: 4, inTop: true }, 4),
+  /* an empty board, and a player with no rank on it at all */
+  streak: board([], { id: 'p1', name: 'Ada', avatar: 42, title: null, value: 0,
+                      rank: null, ranked: 0, inTop: false }, 0),
+  seasonKey: 'S8', weekKey: '2026-W32', daysLeft: 11, players: 120, online: 6, top: 25
 };
 
 attempt('hub', function () { T.online.go('hub'); });
@@ -167,6 +191,24 @@ attempt('hub with a pending invite', function () {
   S.invite = { from: 'Bo', avatar: 7, code: 'QQQQ', mode: 'teams' };
   T.online.go('hub');
   S.invite = null;
+});
+attempt('hub with announcements', function () {
+  S.inbox = [
+    { id: 'a1', text: 'Season two starts Monday.', scope: 'all', fromName: 'Ada',
+      avatar: 42, created: 1 },
+    { id: 'a2', text: 'Nice duel yesterday.', scope: 'direct', to: 'p1', fromName: 'Ada',
+      avatar: 42, created: 2 }
+  ];
+  T.online.go('hub');
+  T.ui.all('[data-ann-x]')[0].onclick();
+  S.inbox = [];
+});
+attempt('hub nudging a passwordless account', function () {
+  S.me = JSON.parse(JSON.stringify(ME));
+  S.me.hasPassword = false;
+  T.online.go('hub');
+  T.ui.$('#setpw').onclick();
+  S.me = ME;
 });
 attempt('friends', function () { T.online.go('friends'); });
 attempt('friends with an empty list', function () {
@@ -184,6 +226,52 @@ attempt('boards before they load', function () {
   T.online.go('boards'); S.boards = keep;
 });
 attempt('collection', function () { T.online.go('collection'); });
+attempt('account', function () { T.online.go('account'); });
+attempt('account · setting a first password', function () {
+  S.me = JSON.parse(JSON.stringify(ME));
+  S.me.hasPassword = false;
+  T.online.go('account', { focusPassword: true });
+  T.ui.$('#savepw').onclick();
+  T.ui.$('#rename').onclick();
+  S.me = ME;
+});
+
+/* ---- 2b. announcements: owner only ------------------------------------ */
+attempt('announcements are closed to a normal account', function () {
+  T.online.go('announce');
+  ok(S.view === 'hub', 'a non-owner reached the announcement composer');
+});
+attempt('announcements · owner, to everyone', function () {
+  S.me = JSON.parse(JSON.stringify(ME));
+  S.me.owner = true;
+  S.log = {
+    log: [
+      { id: 'a1', text: 'Season two starts Monday.', scope: 'all', fromName: 'Ada', created: 2 },
+      { id: 'a2', text: 'Well played.', scope: 'direct', to: 'p2', toName: 'Bo',
+        fromName: 'Ada', created: 1 }
+    ],
+    players: [
+      { id: 'p2', name: 'Bo', avatar: 7, wins: 9, code: 'BBB222', online: true, lastSeen: 1 },
+      { id: 'p3', name: 'Cy', avatar: 8, wins: 2, code: 'CCC333', online: false, lastSeen: 1 }
+    ]
+  };
+  T.online.go('announce');
+  T.ui.$('#send').onclick();
+  T.ui.all('[data-del]')[0].onclick();
+});
+attempt('announcements · owner, picking one player', function () {
+  T.online.go('announce', { scope: 'direct' });
+  T.ui.all('[data-pick]')[0].onclick();
+});
+attempt('announcements · owner, recipient chosen', function () {
+  T.online.go('announce', { scope: 'direct', to: 'p2' });
+  T.ui.$('#cleartarget').onclick();
+});
+attempt('announcements · nothing posted yet', function () {
+  S.log = { log: [], players: [] };
+  T.online.go('announce', { scope: 'direct', q: 'zz' });
+  S.me = ME;
+});
 
 /* ---- 3. every room phase ---------------------------------------------- */
 function phase(label, r) {

@@ -611,6 +611,7 @@
     { d: '<rect x="17" y="17" width="66" height="66" rx="12"/>', c: '#54a0ff' },
     { d: '<polygon points="50,13 88,85 12,85"/>', c: '#1dd1a1' }
   ];
+  var SYM_NAMES = ['circle', 'square', 'triangle'];
   function symNode(i, cls) {
     var s = el('span', 'sym ' + (cls || ''));
     s.innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true" fill="' + SYMS[i].c + '">' +
@@ -670,6 +671,588 @@
         for (var i = 0; i < side.n; i++) p.appendChild(symNode(side.sym));
         return p;
       }
+    }
+  });
+
+  /* ----------------------------------------------------------------- 13 */
+  /* A shared four-option answer row: over half the games below ask "which of
+     these four", and hand-rolling that row each time is how they drift apart. */
+  function optionRow(ui, api, answer, draw, cls) {
+    var opts = el('div', 'optrow' + (cls ? ' ' + cls : ''));
+    for (var i = 0; i < answer.count; i++) {
+      (function (i) {
+        var t = tile();
+        draw(t, i);
+        t.onclick = function () { i === answer.index ? api.solve() : api.miss(t); };
+        opts.appendChild(t);
+      })(i);
+    }
+    ui.board.appendChild(opts);
+    return opts;
+  }
+  function numberOptions(r, answer, spread, positive) {
+    /* Four distinct numbers around the answer. The near deltas come first, so
+       the decoys crowd the real value -- options you can dismiss at a glance
+       turn an arithmetic puzzle into a guessing one. */
+    var opts = [answer], k = 0;
+    var deltas = r.shuffle([1, -1, 2, -2]).concat(r.shuffle([3, -3, 4, -4]))
+      .concat(r.shuffle([5, -5, 6, -6]));
+    while (opts.length < 4 && k < deltas.length) {
+      var cand = answer + deltas[k++] * (spread || 1);
+      if ((!positive || cand > 0) && opts.indexOf(cand) < 0) opts.push(cand);
+    }
+    while (opts.length < 4) opts.push(answer + opts.length * (spread || 1) * 7);
+    var order = r.shuffle(seq(4));
+    return { opts: order.map(function (i) { return opts[i]; }), answer: order.indexOf(0) };
+  }
+
+  def({
+    id: 'count-up', name: 'Count Up', icon: '⁘',
+    blurb: 'How many of the target shape are on the board?',
+    build: function (r, lvl) {
+      var size = [4, 4, 5, 5, 6][lvl] || 5, n = size * size;
+      var target = r.int(0, SYMS.length - 1);
+      var count = r.int(3, [5, 6, 7, 8, 9][lvl] || 7);
+      /* total filled cells is clamped to the board, so the decoy count never
+         squeezes the shapes that actually have to be counted off the grid */
+      var total = Math.min(n, count + r.int(Math.floor(n * 0.25), Math.floor(n * 0.5)));
+      var cells = [], i;
+      for (i = 0; i < n; i++) cells.push(null);
+      var others = seq(SYMS.length).filter(function (s) { return s !== target; });
+      r.sample(seq(n), total).forEach(function (idx, k) {
+        cells[idx] = k < count ? target : r.pick(others);
+      });
+      var pick = numberOptions(r, count, 1, true);
+      return { size: size, cells: cells, target: target, count: count,
+               opts: pick.opts, answer: pick.answer };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Count the ' + SYM_NAMES[d.target] + 's';
+      ui.board.className = 'board col';
+      var field = el('div', 'countfield');
+      field.style.setProperty('--cols', d.size);
+      d.cells.forEach(function (s) {
+        var c = el('div', 'cell');
+        if (s != null) c.appendChild(symNode(s));
+        field.appendChild(c);
+      });
+      ui.board.appendChild(field);
+      optionRow(ui, api, { count: 4, index: d.answer }, function (t, i) {
+        t.appendChild(el('span', 'v', d.opts[i]));
+      }, 'four');
+    }
+  });
+
+  /* ----------------------------------------------------------------- 14 */
+  def({
+    id: 'spot-diff', name: 'Spot the Change', icon: '⧗',
+    blurb: 'Two grids, one cell apart. Tap the cell that changed.',
+    build: function (r, lvl) {
+      var n = [3, 4, 4, 5, 5][lvl] || 4;
+      var cells = [];
+      for (var i = 0; i < n * n; i++) cells.push(r.chance(0.42) ? 1 : 0);
+      var diff = r.int(0, n * n - 1);
+      var copy = cells.slice();
+      copy[diff] = copy[diff] ? 0 : 1;
+      return { n: n, left: cells, right: copy, answer: diff };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'One cell differs. Tap it on the lower grid.';
+      ui.board.className = 'board col';
+      var head = el('div', 'targetrow');
+      var ref = el('div', 'tile flat');
+      ref.appendChild(patternNode(d.left, d.n));
+      head.appendChild(ref);
+      ui.board.appendChild(head);
+
+      var grid = el('div', 'subgrid');
+      grid.style.setProperty('--cols', d.n);
+      d.right.forEach(function (v, i) {
+        var t = tile();
+        if (v) t.classList.add('lit');
+        t.onclick = function () { i === d.answer ? api.solve() : api.miss(t); };
+        grid.appendChild(t);
+      });
+      ui.board.appendChild(grid);
+    }
+  });
+
+  /* ----------------------------------------------------------------- 15 */
+  def({
+    id: 'quick-math', name: 'Quick Math', icon: '×',
+    blurb: 'One line of arithmetic. Work it out and tap the answer.',
+    build: function (r, lvl) {
+      var a, b, c, text, answer;
+      if (lvl === 0) {
+        a = r.int(4, 19); b = r.int(3, 12);
+        answer = a + b; text = a + ' + ' + b;
+      } else if (lvl === 1) {
+        a = r.int(12, 40); b = r.int(3, 11);
+        answer = a - b; text = a + ' − ' + b;
+      } else if (lvl === 2) {
+        a = r.int(3, 9); b = r.int(3, 9);
+        answer = a * b; text = a + ' × ' + b;
+      } else if (lvl === 3) {
+        a = r.int(2, 9); b = r.int(2, 8); c = r.int(2, 15);
+        answer = a * b + c; text = a + ' × ' + b + ' + ' + c;
+      } else {
+        /* built backwards from a whole quotient, so the division is always clean */
+        b = r.int(3, 9); a = r.int(3, 12); c = r.int(2, 20);
+        answer = a + c; text = (a * b) + ' ÷ ' + b + ' + ' + c;
+      }
+      var pick = numberOptions(r, answer, answer > 40 ? 3 : 1, true);
+      return { text: text, value: answer, opts: pick.opts, answer: pick.answer };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'What does this come to?';
+      ui.board.className = 'board col';
+      var head = el('div', 'targetrow');
+      head.appendChild(el('div', 'sum', d.text));
+      ui.board.appendChild(head);
+      optionRow(ui, api, { count: 4, index: d.answer }, function (t, i) {
+        t.appendChild(el('span', 'v', d.opts[i]));
+      });
+    }
+  });
+
+  /* ----------------------------------------------------------------- 16 */
+  def({
+    id: 'grid-ref', name: 'Grid Ref', icon: '⌗',
+    blurb: 'Read the coordinate and tap that square.',
+    build: function (r, lvl) {
+      var size = [3, 4, 4, 5, 6][lvl] || 4;
+      var col = r.int(0, size - 1), row = r.int(0, size - 1);
+      /* rows count up from the bottom, like a map -- reading the grid the wrong
+         way round is the mistake this puzzle is made of */
+      var idx = (size - 1 - row) * size + col;
+      return { size: size, col: col, row: row, answer: idx,
+               label: 'ABCDEF'.charAt(col) + (row + 1) };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Tap square ' + d.label + ' — rows count up from the bottom';
+      ui.board.className = 'board refgrid';
+      ui.board.style.setProperty('--cols', d.size);
+      var wrap = el('div', 'refwrap');
+      wrap.style.setProperty('--cols', d.size);
+
+      var side = el('div', 'refrows');
+      for (var rI = d.size; rI >= 1; rI--) side.appendChild(el('b', null, String(rI)));
+      var grid = el('div', 'refcells');
+      grid.style.setProperty('--cols', d.size);
+      for (var i = 0; i < d.size * d.size; i++) {
+        (function (i) {
+          var t = tile();
+          t.onclick = function () { i === d.answer ? api.solve() : api.miss(t); };
+          grid.appendChild(t);
+        })(i);
+      }
+      var foot = el('div', 'refcols');
+      for (var cI = 0; cI < d.size; cI++) foot.appendChild(el('b', null, 'ABCDEF'.charAt(cI)));
+
+      wrap.appendChild(side);
+      wrap.appendChild(grid);
+      wrap.appendChild(el('span'));
+      wrap.appendChild(foot);
+      ui.board.appendChild(wrap);
+    }
+  });
+
+  /* ----------------------------------------------------------------- 17 */
+  var ODD_SHAPES = ['circle', 'square', 'triangle', 'diamond'];
+  var ODD_COLORS = ['#ff6b6b', '#4d8cff', '#3ddc7f', '#ffc233', '#c084fc'];
+  /* the same five hues, nudged: at high levels the odd card differs by a shade
+     rather than a colour, which is what makes the last puzzles bite */
+  var ODD_NEAR = ['#ff8a7a', '#5f9bff', '#54e394', '#ffd15c', '#b476f0'];
+  function shapeNode(shape, color, count) {
+    var w = el('div', 'oddcard');
+    var inner = '';
+    for (var i = 0; i < count; i++) {
+      if (shape === 'circle') inner += '<circle cx="50" cy="50" r="34"/>';
+      else if (shape === 'square') inner += '<rect x="16" y="16" width="68" height="68" rx="10"/>';
+      else if (shape === 'triangle') inner += '<polygon points="50,12 88,86 12,86"/>';
+      else inner += '<polygon points="50,10 90,50 50,90 10,50"/>';
+      w.appendChild(mkSvg(inner, color));
+      inner = '';
+    }
+    return w;
+  }
+  function mkSvg(inner, color) {
+    var s = el('span', 'oddsym');
+    s.innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true" fill="' + color + '">' + inner + '</svg>';
+    return s;
+  }
+  def({
+    id: 'odd-one', name: 'Odd One Out', icon: '◇',
+    blurb: 'Three cards share a rule. One breaks it.',
+    build: function (r, lvl) {
+      /* Exactly one property differs and every other one is held constant. If
+         a second property also split three-to-one there would be two defensible
+         answers, and a duel cannot be decided by which one the grader liked. */
+      var by = lvl === 0 ? 'shape'
+        : lvl === 1 ? r.pick(['shape', 'color'])
+          : r.pick(['shape', 'color', 'count']);
+      var ci = r.int(0, ODD_COLORS.length - 1);
+      var base = { shape: r.pick(ODD_SHAPES), color: ODD_COLORS[ci], count: r.pick([1, 2, 3]) };
+      var cards = [], i;
+      for (i = 0; i < 4; i++) cards.push({ shape: base.shape, color: base.color, count: base.count });
+
+      var odd = r.int(0, 3);
+      if (by === 'shape') {
+        cards[odd].shape = r.pick(ODD_SHAPES.filter(function (s) { return s !== base.shape; }));
+      } else if (by === 'color') {
+        cards[odd].color = lvl >= 3
+          ? ODD_NEAR[ci]
+          : r.pick(ODD_COLORS.filter(function (c) { return c !== base.color; }));
+      } else {
+        var counts = [1, 2, 3].filter(function (c) {
+          return c !== base.count && (lvl < 3 || Math.abs(c - base.count) === 1);
+        });
+        cards[odd].count = r.pick(counts.length ? counts
+          : [1, 2, 3].filter(function (c) { return c !== base.count; }));
+      }
+      return { cards: cards, answer: odd, by: by };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Three of these agree. Tap the one that does not.';
+      ui.board.className = 'board col';
+      optionRow(ui, api, { count: 4, index: d.answer }, function (t, i) {
+        var c = d.cards[i];
+        t.appendChild(shapeNode(c.shape, c.color, c.count));
+      });
+    }
+  });
+
+  /* ----------------------------------------------------------------- 18 */
+  def({
+    id: 'set-match', name: 'Set Match', icon: '∩',
+    blurb: 'Two conditions at once. Only one tile satisfies both.',
+    build: function (r, lvl) {
+      var size = [3, 3, 4, 4, 4][lvl] || 4, n = size * size;
+      var shape = r.pick(ODD_SHAPES.slice(0, lvl >= 2 ? 4 : 3));
+      var color = r.pick(ODD_COLORS.slice(0, lvl >= 2 ? 5 : 3));
+      var shapes = ODD_SHAPES.slice(0, lvl >= 2 ? 4 : 3);
+      var colors = ODD_COLORS.slice(0, lvl >= 2 ? 5 : 3);
+      var answer = r.int(0, n - 1), cells = [], i;
+      for (i = 0; i < n; i++) {
+        if (i === answer) { cells.push({ shape: shape, color: color }); continue; }
+        /* every decoy matches at most one half of the rule */
+        cells.push(r.chance(0.5)
+          ? { shape: shape, color: r.pick(colors.filter(function (c) { return c !== color; })) }
+          : { shape: r.pick(shapes.filter(function (s) { return s !== shape; })), color: r.pick(colors) });
+      }
+      return { size: size, cells: cells, shape: shape, color: color, answer: answer };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Tap the tile that is both';
+      ui.board.className = 'board col';
+      var head = el('div', 'ruleline');
+      head.appendChild(mkSvg('<circle cx="50" cy="50" r="40"/>', d.color));
+      head.appendChild(el('span', 'and', 'and'));
+      head.appendChild(shapeNode(d.shape, 'currentColor', 1));
+      ui.board.appendChild(head);
+
+      var grid = el('div', 'subgrid');
+      grid.style.setProperty('--cols', d.size);
+      d.cells.forEach(function (c, i) {
+        var t = tile();
+        t.appendChild(shapeNode(c.shape, c.color, 1));
+        t.onclick = function () { i === d.answer ? api.solve() : api.miss(t); };
+        grid.appendChild(t);
+      });
+      ui.board.appendChild(grid);
+    }
+  });
+
+  /* ----------------------------------------------------------------- 19 */
+  def({
+    id: 'clock-read', name: 'Clock Read', icon: '◷',
+    blurb: 'Read the hands and tap the time they show.',
+    build: function (r, lvl) {
+      var step = [30, 15, 5, 5, 1][lvl] || 5;
+      var hour = r.int(1, 12);
+      var minute = Math.min(55, r.int(0, Math.floor(59 / step)) * step);
+      var opts = [{ h: hour, m: minute }], guard = 0;
+      while (opts.length < 4 && guard++ < 80) {
+        var cand = r.chance(0.5)
+          ? { h: ((hour - 1 + r.int(1, 11)) % 12) + 1, m: minute }
+          : { h: hour, m: Math.min(55, r.int(0, Math.floor(59 / Math.max(step, 5))) * Math.max(step, 5)) };
+        var dupe = opts.some(function (o) { return o.h === cand.h && o.m === cand.m; });
+        if (!dupe) opts.push(cand);
+      }
+      while (opts.length < 4) opts.push({ h: ((hour + opts.length) % 12) + 1, m: (minute + 5) % 60 });
+      var order = r.shuffle(seq(4));
+      return {
+        hour: hour, minute: minute,
+        opts: order.map(function (i) { return opts[i]; }),
+        answer: order.indexOf(0)
+      };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'What time is the clock showing?';
+      ui.board.className = 'board col';
+      var head = el('div', 'targetrow');
+      var face = el('div', 'clock');
+      var hAng = (d.hour % 12) * 30 + d.minute * 0.5, mAng = d.minute * 6;
+      var ticks = '';
+      for (var i = 0; i < 12; i++) {
+        ticks += '<line x1="50" y1="8" x2="50" y2="' + (i % 3 === 0 ? 17 : 13) +
+          '" stroke="currentColor" stroke-width="' + (i % 3 === 0 ? 3.4 : 2) +
+          '" stroke-linecap="round" opacity="' + (i % 3 === 0 ? '.95' : '.45') +
+          '" transform="rotate(' + (i * 30) + ' 50 50)"/>';
+      }
+      face.innerHTML =
+        '<svg viewBox="0 0 100 100" aria-hidden="true">' +
+        '<circle cx="50" cy="50" r="46" fill="none" stroke="currentColor" stroke-width="2.5" opacity=".35"/>' +
+        ticks +
+        '<line x1="50" y1="50" x2="50" y2="26" stroke="currentColor" stroke-width="6.5" ' +
+        'stroke-linecap="round" transform="rotate(' + hAng + ' 50 50)"/>' +
+        '<line x1="50" y1="50" x2="50" y2="15" stroke="currentColor" stroke-width="4" ' +
+        'stroke-linecap="round" opacity=".75" transform="rotate(' + mAng + ' 50 50)"/>' +
+        '<circle cx="50" cy="50" r="4" fill="currentColor"/></svg>';
+      head.appendChild(face);
+      ui.board.appendChild(head);
+
+      optionRow(ui, api, { count: 4, index: d.answer }, function (t, i) {
+        var o = d.opts[i];
+        t.appendChild(el('span', 'v', o.h + ':' + (o.m < 10 ? '0' : '') + o.m));
+      });
+    }
+  });
+
+  /* ----------------------------------------------------------------- 20 */
+  def({
+    id: 'fractions', name: 'Fractions', icon: '◐',
+    blurb: 'Four bars, four fractions. Which one is biggest?',
+    build: function (r, lvl) {
+      var pool = lvl === 0 ? [[1, 2], [1, 3], [1, 4], [3, 4], [2, 3], [1, 6]]
+        : lvl === 1 ? [[1, 2], [2, 5], [3, 5], [1, 3], [3, 4], [2, 3], [5, 6], [1, 4]]
+          : [[3, 8], [5, 8], [2, 5], [3, 5], [4, 7], [3, 7], [5, 9], [4, 9],
+             [7, 12], [5, 12], [2, 3], [3, 4], [5, 6], [7, 10]];
+      var picks = [], guard = 0;
+      while (picks.length < 4 && guard++ < 200) {
+        var f = r.pick(pool);
+        var v = f[0] / f[1];
+        if (!picks.some(function (p) { return Math.abs(p[0] / p[1] - v) < 1e-9; })) picks.push(f);
+      }
+      while (picks.length < 4) picks.push([picks.length + 1, 13]);
+      var wantBig = lvl < 2 ? true : r.chance(0.5);
+      var best = 0;
+      for (var i = 1; i < 4; i++) {
+        var a = picks[i][0] / picks[i][1], b = picks[best][0] / picks[best][1];
+        if (wantBig ? a > b : a < b) best = i;
+      }
+      return { picks: picks, big: wantBig, answer: best };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Tap the ' + (d.big ? 'largest' : 'smallest') + ' fraction';
+      ui.board.className = 'board col';
+      optionRow(ui, api, { count: 4, index: d.answer }, function (t, i) {
+        var f = d.picks[i];
+        t.classList.add('frac');
+        var pie = el('span', 'pie');
+        var pct = f[0] / f[1];
+        var ang = pct * 2 * Math.PI, x = 50 + 42 * Math.sin(ang), y = 50 - 42 * Math.cos(ang);
+        pie.innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true">' +
+          '<circle cx="50" cy="50" r="42" fill="none" stroke="currentColor" stroke-width="4" opacity=".3"/>' +
+          (pct >= 0.999
+            ? '<circle cx="50" cy="50" r="42" fill="currentColor" opacity=".9"/>'
+            : '<path d="M50 50 L50 8 A42 42 0 ' + (pct > 0.5 ? 1 : 0) + ' 1 ' +
+              x.toFixed(2) + ' ' + y.toFixed(2) + ' Z" fill="currentColor" opacity=".9"/>') +
+          '</svg>';
+        t.appendChild(pie);
+        t.appendChild(el('span', 'fv', f[0] + '/' + f[1]));
+      });
+    }
+  });
+
+  /* ----------------------------------------------------------------- 21 */
+  def({
+    id: 'flash-grid', name: 'Flash Grid', icon: '⣿',
+    blurb: 'The pattern shows for a moment. Then pick it out.',
+    build: function (r, lvl) {
+      var n = lvl >= 3 ? 4 : 3, lit = 3 + Math.min(lvl, 3);
+      var cells = new Array(n * n).fill(0);
+      r.sample(seq(n * n), lit).forEach(function (i) { cells[i] = 1; });
+      var opts = [cells], guard = 0;
+      while (opts.length < 4 && guard++ < 200) {
+        /* every decoy is the real pattern with one cell moved: near misses are
+           the whole test, and an obviously different grid is not a memory task */
+        var c = cells.slice();
+        var on = [], off = [], i;
+        for (i = 0; i < c.length; i++) (c[i] ? on : off).push(i);
+        c[r.pick(on)] = 0;
+        c[r.pick(off)] = 1;
+        var key = c.join('');
+        if (!opts.some(function (o) { return o.join('') === key; })) opts.push(c);
+      }
+      while (opts.length < 4) opts.push(cells.slice().reverse());
+      var order = r.shuffle(seq(4));
+      return {
+        n: n, cells: cells, hold: 1500,
+        opts: order.map(function (i) { return opts[i]; }),
+        answer: order.indexOf(0)
+      };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Memorise it…';
+      ui.board.className = 'board col';
+      var head = el('div', 'targetrow');
+      var card = el('div', 'tile flat flash');
+      card.appendChild(patternNode(d.cells, d.n));
+      head.appendChild(card);
+      ui.board.appendChild(head);
+
+      optionRow(ui, api, { count: 4, index: d.answer }, function (t, i) {
+        t.appendChild(patternNode(d.opts[i], d.n));
+      });
+
+      /* the reveal is the clock: hide the original, then the four options are
+         the only thing left to answer from */
+      setTimeout(function () {
+        card.classList.add('hidden');
+        ui.prompt.textContent = 'Which one did you see?';
+      }, d.hold);
+    }
+  });
+
+  /* ----------------------------------------------------------------- 22 */
+  var CIPHER_GLYPHS = ['☀', '☂', '★', '♦', '♣', '☘', '⚑', '☾'];
+  def({
+    id: 'cipher', name: 'Cipher', icon: '⚿',
+    blurb: 'A key turns symbols into digits. Decode the row.',
+    build: function (r, lvl) {
+      var size = [3, 3, 4, 4, 5][lvl] || 4;
+      var glyphs = r.sample(seq(CIPHER_GLYPHS.length), size);
+      var digits = r.sample([1, 2, 3, 4, 5, 6, 7, 8, 9], size);
+      var len = lvl >= 3 ? 3 : 2;
+      var word = [];
+      for (var i = 0; i < len; i++) word.push(r.int(0, size - 1));
+      var value = word.map(function (i) { return digits[i]; }).join('');
+      var opts = [value], guard = 0;
+      while (opts.length < 4 && guard++ < 120) {
+        var scrambled = word.slice();
+        scrambled[r.int(0, len - 1)] = r.int(0, size - 1);
+        var cand = scrambled.map(function (i) { return digits[i]; }).join('');
+        if (opts.indexOf(cand) < 0) opts.push(cand);
+      }
+      while (opts.length < 4) opts.push(String(+value + opts.length));
+      var order = r.shuffle(seq(4));
+      return {
+        key: glyphs.map(function (g, i) { return { glyph: g, digit: digits[i] }; }),
+        word: word, value: value,
+        opts: order.map(function (i) { return opts[i]; }),
+        answer: order.indexOf(0)
+      };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Use the key. What does the row spell?';
+      ui.board.className = 'board col';
+      var key = el('div', 'cipherkey');
+      d.key.forEach(function (k) {
+        var pair = el('div', 'kp');
+        pair.appendChild(el('span', 'g', CIPHER_GLYPHS[k.glyph]));
+        pair.appendChild(el('span', 'd', String(k.digit)));
+        key.appendChild(pair);
+      });
+      ui.board.appendChild(key);
+
+      var word = el('div', 'cipherword');
+      d.word.forEach(function (i) {
+        word.appendChild(el('span', 'g', CIPHER_GLYPHS[d.key[i].glyph]));
+      });
+      ui.board.appendChild(word);
+
+      optionRow(ui, api, { count: 4, index: d.answer }, function (t, i) {
+        t.appendChild(el('span', 'v', d.opts[i]));
+      });
+    }
+  });
+
+  /* ----------------------------------------------------------------- 23 */
+  /* every word is six letters, so a decoy can never be ruled out by length */
+  var WORDS = [
+    'PLANET', 'GARDEN', 'SILVER', 'MARKET', 'ORANGE', 'CASTLE', 'WINTER', 'BRIDGE',
+    'CANDLE', 'FOREST', 'ISLAND', 'MIRROR', 'PUZZLE', 'ROCKET', 'SUMMER', 'TUNNEL',
+    'VALLEY', 'WALNUT', 'YELLOW', 'ANCHOR', 'BASKET', 'CIRCLE', 'DRAGON', 'ENGINE',
+    'FABRIC', 'GRAVEL', 'HAMMER', 'JACKET', 'KETTLE', 'MEADOW', 'NEEDLE', 'MITTEN',
+    'OYSTER', 'PEBBLE', 'QUIVER', 'RIBBON', 'SADDLE', 'TEMPLE', 'VELVET', 'WALLET'
+  ];
+  def({
+    id: 'anagram', name: 'Anagram', icon: '🔤',
+    blurb: 'The letters are shuffled. Which word do they make?',
+    build: function (r, lvl) {
+      var answer = r.pick(WORDS);
+      var letters = r.shuffle(answer.split(''));
+      if (letters.join('') === answer) letters = letters.reverse();
+      var opts = [answer], guard = 0;
+      while (opts.length < 4 && guard++ < 200) {
+        var cand = r.pick(WORDS);
+        /* decoys of the same length keep it a word puzzle rather than a
+           letter-counting one */
+        if (cand.length === answer.length && opts.indexOf(cand) < 0) opts.push(cand);
+      }
+      while (opts.length < 4) opts.push(WORDS[opts.length]);
+      var order = r.shuffle(seq(4));
+      return {
+        letters: letters, value: answer,
+        opts: order.map(function (i) { return opts[i]; }),
+        answer: order.indexOf(0)
+      };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Unscramble the letters';
+      ui.board.className = 'board col';
+      var row = el('div', 'letters');
+      d.letters.forEach(function (ch) { row.appendChild(el('span', 'lt', ch)); });
+      ui.board.appendChild(row);
+      optionRow(ui, api, { count: 4, index: d.answer }, function (t, i) {
+        t.appendChild(el('span', 'word', d.opts[i]));
+      });
+    }
+  });
+
+  /* ----------------------------------------------------------------- 24 */
+  def({
+    id: 'logic-chain', name: 'Logic Chain', icon: '⟩',
+    blurb: 'A chain of comparisons fixes the order. Who is at the end?',
+    build: function (r, lvl) {
+      var n = lvl >= 2 ? 4 : 3;
+      var cast = r.sample(CAST, n);
+      /* build the true ranking first, then state consecutive pairs in a
+         shuffled order: the facts are always consistent and always sufficient */
+      var rank = r.shuffle(seq(n));            // rank[i] = index into cast, 0 = tallest
+      var facts = [];
+      for (var i = 0; i < n - 1; i++) {
+        facts.push({ hi: rank[i], lo: rank[i + 1] });
+      }
+      var shown = r.shuffle(facts);
+      var wantTallest = lvl < 1 ? true : r.chance(0.5);
+      var target = wantTallest ? rank[0] : rank[n - 1];
+      var order = r.shuffle(seq(n));
+      return {
+        cast: cast, lines: shown.map(function (f) {
+          return cast[f.hi] + ' is taller than ' + cast[f.lo] + '.';
+        }),
+        tallest: wantTallest,
+        opts: order, answer: order.indexOf(target)
+      };
+    },
+    render: function (ui, d, api) {
+      ui.prompt.textContent = 'Who is the ' + (d.tallest ? 'tallest' : 'shortest') + '?';
+      ui.board.className = 'board col';
+      var facts = el('div', 'facts');
+      d.lines.forEach(function (line) {
+        facts.appendChild(el('div', 'fact', line));
+      });
+      ui.board.appendChild(facts);
+      optionRow(ui, api, { count: d.opts.length, index: d.answer }, function (t, i) {
+        var who = d.cast[d.opts[i]];
+        t.classList.add('person');
+        var face = el('span', 'face');
+        face.innerHTML = T.art.avatar(hashName(who), who);
+        t.appendChild(face);
+        t.appendChild(el('span', 'nm', who));
+      }, d.opts.length === 3 ? 'three' : '');
     }
   });
 
