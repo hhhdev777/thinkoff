@@ -456,7 +456,7 @@ s7.handle({"t": "register", "name": "Shorty", "password": "abc"})
 ok(s7.player is None and str(TK.MIN_PASSWORD) in c7.last("error")["message"],
    "a short password must be refused, and the rule stated")
 
-# nothing but hello/register/login before a sign-in
+# nothing but hello/register/login/ping before a sign-in
 s8, c8 = session()
 s8.handle({"t": "room.create", "mode": "ffa"})
 ok(c8.last("error")["message"] == "Sign in first", "a stranger must not be able to open a room")
@@ -475,6 +475,20 @@ s11, c11 = session()
 s11.handle({"t": "hello"})
 ok(s11.player is None, "hello with no token must not create an account")
 ok(len(TK.DB.data["players"]) == 1, "signing in must never mint an extra account")
+
+# A keepalive is not a request for anything, and it must not be answered with
+# an error: the client fires one every 25 seconds, so an idle signed-out tab
+# used to collect a "Sign in first" on a timer -- which the client read as a
+# dead session and used to throw people out of the sign-up form they were
+# halfway through filling in.
+s8b, c8b = session()
+s8b.handle({"t": "ping"})
+ok(c8b.last("pong") is not None, "a signed-out keepalive must be answered")
+ok(c8b.last("error") is None, "a signed-out keepalive must not raise an error")
+ok(s8b.player is None, "a keepalive must not sign anybody in")
+# and one on that same socket must not stop an account being created afterwards
+s8b.handle({"t": "register", "name": "AfterPing", "password": "hunter2"})
+ok(s8b.player is not None, "a keepalive must not block a later sign-up")
 
 # changing the password rotates the token, so other devices drop out
 s1.handle({"t": "password.set", "current": "hunter2", "next": "newpass1"})

@@ -31,6 +31,8 @@
   var attempts = 0;
   var retryTimer = 0;
   var pending = null;              // a register/login waiting for the socket
+  var resuming = false;            // this socket opened with a stored token
+  var authed = false;              // a welcome has arrived on this socket
 
   function url() {
     var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -82,7 +84,10 @@
     ws.onopen = function () {
       attempts = 0;
       greet();
-      while (queue.length) ws.send(queue.shift());
+      /* the queue is NOT flushed here. Everything in it needs a session, and a
+         socket that has only just opened does not have one yet -- flushing on
+         `open` fires those messages ahead of the sign-in and the server
+         answers every one of them with "Sign in first". */
     };
     ws.onmessage = function (ev) {
       var msg;
@@ -91,24 +96,33 @@
         if (msg.me && msg.me.token) setToken(msg.me.token);
         if (msg.me && msg.me.name) lsSet(NAME_KEY, msg.me.name);
         pending = null;
+        resuming = false;
+        authed = true;
         setStatus('online');
+        while (queue.length && ws && ws.readyState === 1) ws.send(queue.shift());
       }
       if (msg.t === 'token' && msg.token) setToken(msg.token);   // password change
-      if (msg.t === 'error') {
-        /* a rejected sign-in must not be retried on a loop with the same
-           credentials -- the screen asks again instead */
-        if (pending) { pending = null; if (!token()) setStatus('anon'); }
+      if (msg.t === 'error' && !authed) {
+        /* A refused sign-in must not be retried on a loop. A refused *resume*
+           also has to drop the token: it will never work again, and keeping it
+           means reconnecting forever against an account that is gone. */
+        if (resuming) { clearToken(); resuming = false; }
+        pending = null;
+        queue.length = 0;
+        setStatus('anon');
       }
       emit(msg.t, msg);
     };
-    ws.onclose = function () { ws = null; setStatus('offline'); retry(); };
+    ws.onclose = function () { ws = null; authed = false; setStatus('offline'); retry(); };
     ws.onerror = function () { try { ws.close(); } catch (e) {} };
   }
 
   function greet() {
+    resuming = false;
     if (pending) { rawSend(pending); return; }
     var t = token();
     if (!t) { setStatus('anon'); return; }
+    resuming = true;
     rawSend({ t: 'hello', token: t });
   }
 
@@ -143,13 +157,21 @@
   function signOut() {
     clearToken();
     pending = null;
+    resuming = false;
+    authed = false;
+    queue.length = 0;
     if (ws) { try { ws.close(); } catch (e) {} }
     ws = null;
     setStatus('anon');
   }
 
-  /* keepalive: a silent ping keeps proxies from culling an idle duel lobby */
-  setInterval(function () { if (ws && ws.readyState === 1) send({ t: 'ping' }); }, 25000);
+  /* Keepalive: a silent ping keeps proxies from culling an idle duel lobby.
+     It only runs once there is a session to keep alive -- pinging an open but
+     signed-out socket earns a "Sign in first" every 25 seconds, which is a
+     rude thing to throw at someone halfway through typing their password. */
+  setInterval(function () {
+    if (authed && ws && ws.readyState === 1) send({ t: 'ping' });
+  }, 25000);
 
   window.addEventListener('online', function () { attempts = 0; connect(); });
 

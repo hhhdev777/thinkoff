@@ -1254,12 +1254,17 @@ class Session:
         return None
 
     # ---------------------------------------------------------------- entry
-    OPEN = ("hello", "register", "login")     # the only messages a stranger may send
+    # The only messages a stranger may send. `ping` is in here because it is a
+    # keepalive: it reads nothing and writes nothing, and answering it with an
+    # error means an idle signed-out tab collects one every 25 seconds.
+    OPEN = ("hello", "register", "login", "ping")
 
     def handle(self, msg):
         kind = msg.get("t")
         ref = msg.get("ref")
         try:
+            if kind == "ping":
+                return self.reply({"t": "pong", "time": now_ms()})
             if kind in self.OPEN:
                 return getattr(self, str(kind))(msg)
             if not self.player:

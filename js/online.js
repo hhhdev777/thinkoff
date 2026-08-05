@@ -1170,15 +1170,21 @@
   N.on('progress', function (m) { if (S.runner) S.runner.bumpRival(m.id, m.progress); });
   N.on('invite', function (m) { S.invite = m; toast(m.from + ' invited you'); if (!inMatch()) render(); });
   N.on('toast', function (m) { toast(m.message); });
+  function onAuthScreen() { return S.view === 'login' || S.view === 'register'; }
+
   N.on('error', function (m) {
     toast(m.message, 'bad');
-    /* a refused resume means the session is gone: back to the front door */
-    if (/sign in|session/i.test(m.message || '') && !S.me) go('title');
+    /* A refused resume means the session is gone, so the front door is the
+       right place to land -- unless the door is already open. Someone typing
+       into the sign-in form is not lost, and bouncing them to the title screen
+       throws their half-filled form away. */
+    if (!S.me && !onAuthScreen() && /sign in|session/i.test(m.message || '')) go('title');
   });
   N.on('status', function (st) {
     if (st === 'anon') { S.me = null; S.room = null; }
     var pill = document.querySelector('.pill.net');
     if (pill) { pill.className = 'pill net ' + st; }
+    if (onAuthScreen()) return;              // never redraw a form mid-typing
     if (st === 'anon' && T.app && T.app.section() === 'online') render();
   });
 
