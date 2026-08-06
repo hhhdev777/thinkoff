@@ -1907,8 +1907,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/boards":
             return self.json_out(boards())
         if path == "/api/health":
+            # `store` is here because "0 players" looks identical whether the
+            # record is an empty remote key or a file on a box that just wiped
+            # itself, and telling those two apart is the whole question when
+            # the accounts have gone missing. It names the backend, never the
+            # credentials.
             return self.json_out({"ok": True, "players": len(DB.data["players"]),
-                                  "rooms": len(HUB.rooms), "online": len(HUB.online_ids())})
+                                  "rooms": len(HUB.rooms), "online": len(HUB.online_ids()),
+                                  "store": "kv" if DB.store.remote else "file"})
         self.static(path)
 
     def json_out(self, obj):
