@@ -16,9 +16,21 @@ services:
         value: "3.13.4"
 
       # Free instances have an ephemeral filesystem: every deploy and every
-      # spin-down wipes the accounts. To keep them, attach a persistent disk
-      # (a paid feature) and point the record at it by uncommenting both the
-      # THINKOFF_DATA variable and the disk block below.
+      # spin-down wipes the accounts. There are two ways to keep them, and on
+      # the free plan only the first one is open to you.
+      #
+      # 1. FREE -- keep the record off the box entirely, in a hosted key-value
+      #    store reached over HTTP. Make a free Upstash Redis database
+      #    (upstash.com), open its REST section, and paste the two values in.
+      #    Nothing to install: the server talks to it with urllib.
+      # - key: THINKOFF_KV_URL
+      #   value: https://YOUR-DB.upstash.io
+      # - key: THINKOFF_KV_TOKEN
+      #   sync: false                 # set it in the dashboard, not in git
+      #
+      # 2. PAID -- attach a persistent disk (needs a Starter instance or above)
+      #    and point the record at a path on it, uncommenting the disk block
+      #    at the bottom of this file as well.
       # - key: THINKOFF_DATA
       #   value: /var/data/thinkoff.json
 

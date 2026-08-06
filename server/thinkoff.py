@@ -28,14 +28,24 @@ import os
 import random
 import re
 import secrets
+import signal
 import socket
 import struct
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def log(msg):
+    sys.stderr.write("[thinkoff] %s\n" % msg)
+    sys.stderr.flush()
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # THINKOFF_DATA points the record at a persistent disk when the app is hosted:
@@ -45,6 +55,13 @@ DATA_FILE = os.environ.get(
     "THINKOFF_DATA",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json"),
 )
+# ...and a disk is a paid feature on most of them. THINKOFF_KV_URL points the
+# record at a hosted key-value store over its HTTP API instead, which the free
+# tiers do give you. Set both of these and the file is not used at all.
+KV_URL = (os.environ.get("THINKOFF_KV_URL") or "").strip().rstrip("/")
+KV_TOKEN = (os.environ.get("THINKOFF_KV_TOKEN") or "").strip()
+KV_KEY = (os.environ.get("THINKOFF_KV_KEY") or "thinkoff:record").strip()
+SAVE_DEBOUNCE = 1.0          # seconds a remote store's writes are coalesced over
 WS_MAGIC = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 ROUNDS_PER_GAME = 5          # puzzles inside one round
@@ -173,45 +190,172 @@ def check_password(rec, password):
     return hmac.compare_digest(dk.hex(), rec.get("hash", ""))
 
 
-class Database:
-    """A JSON file behind a lock. Small enough that rewriting it is fine."""
+class FileStore:
+    """The record as a file on disk. Durable exactly as long as the filesystem
+    is -- which on a free web host is until the next restart."""
+
+    remote = False
 
     def __init__(self, path):
         self.path = path
+
+    def read(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as fh:
+                return fh.read()
+        except IOError:
+            return None
+
+    def write(self, text):
+        tmp = self.path + ".tmp"
+        try:
+            parent = os.path.dirname(self.path)
+            if parent and not os.path.isdir(parent):
+                os.makedirs(parent, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, self.path)
+        except IOError as exc:
+            log("save failed: %s" % exc)
+
+
+class KVStore:
+    """The record as one value in a hosted key-value store, reached over its
+    HTTP API. This is the answer to a host that gives you no disk: the accounts
+    outlive the container because they were never in it.
+
+    The shape is Upstash's Redis REST API -- `GET /get/<key>` and
+    `POST /set/<key>` with a bearer token and a JSON `{"result": ...}` reply --
+    because it is a plain HTTPS call and needs no driver, so this stays a
+    program with an empty requirements.txt. Anything speaking the same shape
+    works.
+
+    A read failure is NOT an empty record: coming up blank because the network
+    blinked would hand the first person to sign up somebody else's name, and
+    then the first save would flatten every account behind it. On a failed read
+    the server refuses to start instead."""
+
+    remote = True
+
+    def __init__(self, url, token, key):
+        self.url = url
+        self.token = token
+        self.key = key
+
+    def _call(self, path, body=None):
+        req = urllib.request.Request(
+            self.url + path,
+            data=body.encode("utf-8") if body is not None else None,
+            headers={"Authorization": "Bearer " + self.token},
+            method="POST" if body is not None else "GET",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def read(self):
+        answer = self._call("/get/" + urllib.parse.quote(self.key))
+        return answer.get("result")          # null on a key that is not set yet
+
+    def write(self, text):
+        try:
+            self._call("/set/" + urllib.parse.quote(self.key), text)
+        except (urllib.error.URLError, ValueError, OSError) as exc:
+            # Kept in memory and retried on the next change; shouting once a
+            # second into a log nobody is reading helps nobody.
+            log("remote save failed: %r" % exc)
+
+
+def make_store():
+    if KV_URL and KV_TOKEN:
+        log("record: %s (key %s)" % (KV_URL, KV_KEY))
+        return KVStore(KV_URL, KV_TOKEN, KV_KEY)
+    log("record: %s" % DATA_FILE)
+    return FileStore(DATA_FILE)
+
+
+class Database:
+    """A JSON blob behind a lock. Small enough that rewriting all of it on
+    every change is fine, which is what lets the store underneath be a file or
+    a key-value row without anything above here noticing."""
+
+    def __init__(self, store):
+        self.store = store
         self.lock = threading.RLock()
         self.data = {"players": {}, "codes": {}, "names": {},
                      "announcements": [], "version": 3}
         self._dirty = False
+        self._wake = threading.Condition()
         self.load()
+        if self.store.remote:
+            threading.Thread(target=self._writer, daemon=True).start()
 
     def load(self):
+        # A read that fails is deliberately NOT caught for a remote store: an
+        # empty record is a claim that there are no accounts, and making that
+        # claim because the network blinked would hand the next person to sign
+        # up somebody else's name and then overwrite everyone behind them.
+        # Refusing to start is the safe failure. A missing file, by contrast,
+        # is just a first run.
+        raw = self.store.read()
         try:
-            with open(self.path, "r", encoding="utf-8") as fh:
-                loaded = json.load(fh)
-            if isinstance(loaded, dict) and "players" in loaded:
-                self.data = loaded
-                self.data.setdefault("codes", {})
-                self.data.setdefault("names", {})
-                self.data.setdefault("announcements", [])
-                self.data["version"] = 3
-                for pid, p in self.data["players"].items():
-                    self.data["codes"][p["code"]] = pid
-                    self.data["names"][p["name"].lower()] = pid
-        except (IOError, ValueError):
-            pass
+            loaded = json.loads(raw) if raw else None
+        except ValueError:
+            if self.store.remote:
+                raise
+            loaded = None
+        if isinstance(loaded, dict) and "players" in loaded:
+            self.data = loaded
+            self.data.setdefault("codes", {})
+            self.data.setdefault("names", {})
+            self.data.setdefault("announcements", [])
+            self.data["version"] = 3
+            for pid, p in self.data["players"].items():
+                self.data["codes"][p["code"]] = pid
+                self.data["names"][p["name"].lower()] = pid
+
+    def dump(self):
+        with self.lock:
+            return json.dumps(self.data, separators=(",", ":"))
 
     def save(self):
-        with self.lock:
-            tmp = self.path + ".tmp"
+        """A file is written where it is asked for. A remote store is not:
+        `save()` runs on every win, every friend request and every seat change,
+        and a network round trip on each one would put the match loop on the
+        far side of the internet. The writer thread coalesces them instead, so
+        a burst of twenty changes costs one request."""
+        if not self.store.remote:
+            with self.lock:
+                self.store.write(self.dump())
+            return
+        with self._wake:
+            self._dirty = True
+            self._wake.notify()
+
+    def flush(self):
+        """Write anything outstanding right now. Worth calling on the way out:
+        a host that is about to stop the container gives it a SIGTERM first,
+        and a second of coalesced wins is still somebody's win."""
+        with self._wake:
+            if not self._dirty:
+                return
+            self._dirty = False
+        self.store.write(self.dump())
+
+    def _writer(self):
+        while True:
+            with self._wake:
+                while not self._dirty:
+                    self._wake.wait()
+            time.sleep(SAVE_DEBOUNCE)         # let the rest of the burst arrive
+            with self._wake:
+                self._dirty = False
             try:
-                parent = os.path.dirname(self.path)
-                if parent and not os.path.isdir(parent):
-                    os.makedirs(parent, exist_ok=True)
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump(self.data, fh, separators=(",", ":"))
-                os.replace(tmp, self.path)
-            except IOError as exc:
-                log("save failed: %s" % exc)
+                self.store.write(self.dump())
+            except Exception as exc:                      # noqa: BLE001
+                # This thread is the only thing that ever persists anything. If
+                # it dies the server keeps running and quietly stops saving, so
+                # nothing is allowed to escape the loop.
+                log("writer error: %r" % exc)
 
     # -- players ----------------------------------------------------------
     def new_code(self):
@@ -318,7 +462,7 @@ class Database:
         return self.data.setdefault("announcements", [])
 
 
-DB = Database(DATA_FILE)
+DB = Database(make_store())
 
 
 # --------------------------------------------------------------------------
@@ -1317,6 +1461,14 @@ class Session:
             raise ValueError("Already signed in")
         name = (msg.get("name") or "").strip()
         key = name.lower()
+        # An empty record is not a wrong password, and saying so matters: an
+        # ephemeral host wipes data.json on every restart, and the vague answer
+        # below sends someone off to retype a password that was always right
+        # until the throttle locks the door on them. Nothing to guess at here,
+        # so nothing to throttle either.
+        if not DB.data["players"]:
+            raise ValueError("This server has no accounts — the record was reset. "
+                             "Create one to start again.")
         throttle_check(key)
         player = DB.by_name(name)
         if not player or not player.get("pw"):
@@ -1812,11 +1964,6 @@ class Handler(BaseHTTPRequestHandler):
         ws_loop(sock, conn)
 
 
-def log(msg):
-    sys.stderr.write("[thinkoff] %s\n" % msg)
-    sys.stderr.flush()
-
-
 def lan_ip():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -1839,11 +1986,29 @@ def main():
     log("serving %s" % ROOT)
     log("local    http://localhost:%d" % args.port)
     log("this LAN http://%s:%d   <- open this on other devices" % (lan_ip(), args.port))
+
+    # A host stopping the container sends SIGTERM and then waits a few seconds.
+    # That is long enough to write the coalesced changes out, and the last few
+    # seconds before a deploy are exactly when somebody is mid-match.
+    # shutdown() waits for the serve_forever loop to stop, and a signal handler
+    # runs *on* the main thread -- calling it here directly would have the loop
+    # waiting on itself. It has to come from somewhere else.
+    def goodbye(_sig, _frame):
+        log("stopping")
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, goodbye)
+        except (ValueError, OSError):
+            pass                    # not the main thread, or a platform without it
+
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         log("bye")
     finally:
+        DB.flush()
         srv.server_close()
 
 

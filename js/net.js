@@ -31,6 +31,8 @@
   var attempts = 0;
   var retryTimer = 0;
   var pending = null;              // a register/login waiting for the socket
+  var pendingSends = 0;            // how many times it has gone out unanswered
+  var PENDING_TRIES = 2;           // one send, one replay, then stop
   var resuming = false;            // this socket opened with a stored token
   var authed = false;              // a welcome has arrived on this socket
 
@@ -96,6 +98,7 @@
         if (msg.me && msg.me.token) setToken(msg.me.token);
         if (msg.me && msg.me.name) lsSet(NAME_KEY, msg.me.name);
         pending = null;
+        pendingSends = 0;
         resuming = false;
         authed = true;
         setStatus('online');
@@ -108,6 +111,7 @@
            means reconnecting forever against an account that is gone. */
         if (resuming) { clearToken(); resuming = false; }
         pending = null;
+        pendingSends = 0;
         queue.length = 0;
         setStatus('anon');
       }
@@ -119,7 +123,22 @@
 
   function greet() {
     resuming = false;
-    if (pending) { rawSend(pending); return; }
+    if (pending) {
+      /* A socket that dies before the server answers gets the credentials sent
+         again -- once. Beyond that the reconnect loop is spending the account's
+         sign-in throttle on a network fault, and the server locks the door for
+         a minute on someone who only ever pressed the button twice. */
+      if (pendingSends >= PENDING_TRIES) {
+        pending = null;
+        pendingSends = 0;
+        setStatus('anon');
+        emit('error', { t: 'error', message: 'Lost the connection before the server answered — try again' });
+        return;
+      }
+      pendingSends++;
+      rawSend(pending);
+      return;
+    }
     var t = token();
     if (!t) { setStatus('anon'); return; }
     resuming = true;
@@ -147,16 +166,19 @@
      the form twice and the second one comes back "Already signed in". */
   function register(name, password) {
     pending = { t: 'register', name: name, password: password };
+    pendingSends = 0;
     connect();
   }
   function login(name, password) {
     pending = { t: 'login', name: name, password: password };
+    pendingSends = 0;
     connect();
   }
 
   function signOut() {
     clearToken();
     pending = null;
+    pendingSends = 0;
     resuming = false;
     authed = false;
     queue.length = 0;

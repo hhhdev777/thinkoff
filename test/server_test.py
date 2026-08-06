@@ -62,7 +62,7 @@ def reset_db():
     fd, path = tempfile.mkstemp(suffix=".json")
     os.close(fd)
     os.unlink(path)
-    TK.DB = TK.Database(path)
+    TK.DB = TK.Database(TK.FileStore(path))
     TK.HUB.rooms.clear()
     del PENDING[:]
 
@@ -413,7 +413,81 @@ def signed_in(name, password="hunter2"):
     return s, c
 
 
+# ------------------------------------------------------------------ storage
+# A host with no disk keeps the record in a key-value store instead. Two rules
+# matter there: writes are coalesced rather than one per change, and a read
+# that fails is never mistaken for "there are no accounts" -- that mistake
+# hands the next person to sign up somebody else's name and then overwrites
+# everyone behind them.
+class FakeRemote:
+    remote = True
+
+    def __init__(self, blob=None, fail=False):
+        self.blob = blob
+        self.fail = fail
+        self.writes = 0
+
+    def read(self):
+        if self.fail:
+            raise IOError("network down")
+        return self.blob
+
+    def write(self, text):
+        self.writes += 1
+        self.blob = text
+
+
+rstore = FakeRemote()
+rdb = TK.Database(rstore)
+rdb.create_player("Remote", "hunter2")
+ok(rstore.writes == 0, "a remote store must not be written on every single change")
+rdb.flush()
+ok(rstore.writes == 1, "a flush should write the coalesced changes exactly once")
+
+restarted = TK.Database(FakeRemote(rstore.blob))
+ok(restarted.by_name("Remote") is not None, "a restart must read the record back")
+ok(restarted.by_name("Remote")["pw"] is not None,
+   "the password hash must survive the round trip")
+ok(restarted.by_code(restarted.by_name("Remote")["code"]) is not None,
+   "the friend-code index must be rebuilt on load")
+
+try:
+    TK.Database(FakeRemote(fail=True))
+    ok(False, "a store that cannot be read must not start as an empty record")
+except IOError:
+    ok(True, "a store that cannot be read must not start as an empty record")
+
+try:
+    TK.Database(FakeRemote("{not json"))
+    ok(False, "a corrupt remote record must not start as an empty one either")
+except ValueError:
+    ok(True, "a corrupt remote record must not start as an empty one either")
+
+# a missing *file*, though, is just a first run
+fd, fresh = tempfile.mkstemp(suffix=".json")
+os.close(fd)
+os.unlink(fresh)
+ok(TK.Database(TK.FileStore(fresh)).data["players"] == {},
+   "a file that is not there yet should start an empty record, not raise")
+
 reset_db()
+
+# An empty record is a wiped host, not a wrong password. Saying "no account
+# with that name and password" to the one person who knows it is right sends
+# them round the loop until the throttle locks them out of a door that has
+# nothing behind it -- so the empty case says so, and does not count strikes.
+TK.THROTTLE.clear()
+s0, c0 = session()
+for _ in range(TK.THROTTLE_MAX + 2):
+    s0, c0 = session()
+    s0.handle({"t": "login", "name": "Nadia", "password": "hunter2"})
+ok(s0.player is None, "an empty record must not sign anyone in")
+ok("reset" in c0.last("error")["message"].lower(),
+   "an empty record should say the record was reset, not blame the password")
+ok("attempts" not in c0.last("error")["message"],
+   "an empty record has nothing to guess at, so it must not throttle")
+ok(not TK.THROTTLE, "logins against an empty record must not count as strikes")
+
 s1, c1 = session()
 s1.handle({"t": "register", "name": "Nadia", "password": "hunter2"})
 ok(s1.player is not None, "register should sign the connection in")

@@ -98,6 +98,16 @@ input,textarea{font:inherit}
   max-width:760px;width:100%;margin:0 auto;
   position:relative;                 /* confetti/glow layers anchor to the page */
 }
+/* 760px is a phone measurement, and on a laptop it leaves the whole app as a
+   ribbon down the middle of an empty screen. The screens that are lists and
+   auto-filling grids get the room -- and only those. A sign-in form, a room
+   code, a countdown and a result card are all better narrow, so they keep the
+   cap: a 1000px-wide password field is not an improvement. The match stage is
+   not a `.page` at all, so play is untouched either way. */
+@media (min-width:900px){
+  .page.hub,.page.boards,.page.friends,.page.collection,
+  .page.lobby,.page.select,.page.account,.page.announce{max-width:1080px}
+}
 .fade{animation:fade .26s var(--ease)}
 @keyframes fade{from{opacity:0;transform:translateY(8px)}}
 

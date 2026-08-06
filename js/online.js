@@ -32,7 +32,12 @@
     minPassword: 6
   };
 
+  /* Set while a sign-in or a sign-up is in flight; whatever the server answers
+     -- a refusal or a welcome -- calls it to hand the button back. */
+  var authDone = null;
+
   function go(view, ctx) {
+    authDone = null;             // any in-flight sign-in button is off screen now
     S.view = view; S.ctx = ctx || {};
     render();
   }
@@ -251,13 +256,25 @@
       S.ctx.name = name;
       btn.disabled = true;
       btn.textContent = isNew ? 'Creating…' : 'Signing in…';
+
+      /* The button waits on the *answer*, not on a stopwatch. A refusal comes
+         back in milliseconds, and leaving the button reading "Signing in…" on
+         top of "wrong password" tells someone their sign-in is still in flight
+         when it has already been turned away. The timer stays as a floor for
+         the case where no answer ever arrives. */
+      var done = false;
+      var restore = function () {
+        if (done) return;
+        done = true;
+        if (authDone === restore) authDone = null;   // never clear a later one
+        clearTimeout(timer);
+        btn.disabled = false;
+        btn.innerHTML = isNew ? A.icon('spark') + 'Create account' : A.icon('user') + 'Sign in';
+      };
+      authDone = restore;
+      var timer = setTimeout(restore, 8000);
+
       if (isNew) N.register(name, pass); else N.login(name, pass);
-      setTimeout(function () {
-        if (btn) {
-          btn.disabled = false;
-          btn.innerHTML = isNew ? A.icon('spark') + 'Create account' : A.icon('user') + 'Sign in';
-        }
-      }, 4000);
     }
   }
 
@@ -1134,6 +1151,7 @@
 
   /* ---------------------------------------------------------------- wiring */
   N.on('welcome', function (m) {
+    authDone = null;                      // the screen it belonged to is gone
     S.me = m.me;
     CATALOG = m.catalog || [];
     if (m.minPassword) S.minPassword = m.minPassword;
@@ -1173,6 +1191,7 @@
   function onAuthScreen() { return S.view === 'login' || S.view === 'register'; }
 
   N.on('error', function (m) {
+    if (authDone) authDone();
     toast(m.message, 'bad');
     /* A refused resume means the session is gone, so the front door is the
        right place to land -- unless the door is already open. Someone typing
