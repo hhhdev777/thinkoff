@@ -243,7 +243,7 @@ Run from the project root. 224 + 31608 + 109 checks.
 
 ## Known limits
 
-- **Times are measured client-side.** The server clamps them (nobody solves five puzzles in 600ms), owns the seeds and the ordering, and is the only thing that writes to the record — but a determined cheat could still under-report a time. Closing that properly means validating solves server-side, and the seam is already there: `build()` is a pure function of a seed the server already knows.
+- **Duel times use the server clock.** The clock starts with the round and keeps running through reconnects. The server adds three seconds per reported miss when it accepts a finish. Players still report puzzle progress and misses, so the server does not independently verify the answers.
 - **One JSON blob is the whole database**, rewritten on every change, in a file or a key-value row. Fine for a circle of friends; swap out `Database` if it outgrows that.
 - **There is no password reset.** No email address is collected, so there is nobody to send one to. Whoever runs the server can set one by hand — stop it first, or the running process will write the old record back over you:
 

@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server"))
 import thinkoff as TK                                              # noqa: E402
@@ -86,9 +87,13 @@ def room_with(*players, **kw):
 
 
 def finish(room, times):
-    """times: {pid: ms}. Everyone reports, which closes the round."""
+    """times: {pid: elapsed server ms}. Everyone finishes the round."""
+    run_id = room.seeds[0]
     for pid, ms in times.items():
-        room.submit_done(pid, ms, 0)
+        for idx in range(1, TK.ROUNDS_PER_GAME + 1):
+            room.set_progress(pid, run_id, idx)
+        with patch.object(TK, "monotonic_ms", return_value=room.started_at + ms):
+            room.submit_done(pid, run_id, 0)
 
 
 # --------------------------------------------------------------------------
@@ -140,7 +145,21 @@ step()                                        # countdown -> play
 ok(r.phase == "play", "countdown should lead to play, got " + r.phase)
 
 seeds_r1 = list(r.seeds)
-finish(r, {a["id"]: 9000, b["id"]: 12000})
+run_id = seeds_r1[0]
+r.set_progress(a["id"], run_id, TK.ROUNDS_PER_GAME)
+ok(r.seat(a["id"]).progress == 0, "a progress message cannot skip puzzles")
+throws(lambda: r.submit_done(a["id"], run_id, 0), "an unfinished player cannot submit a time")
+for idx in range(1, TK.ROUNDS_PER_GAME + 1):
+    r.set_progress(a["id"], run_id, idx)
+throws(lambda: r.submit_done(a["id"], run_id, -1), "negative misses must be rejected")
+throws(lambda: r.submit_done(a["id"], run_id, True), "misses must be an integer count")
+with patch.object(TK, "monotonic_ms", return_value=r.started_at + 9000), \
+     patch.object(TK, "now_ms", return_value=-1234):
+    r.submit_done(a["id"], run_id, 1)
+ok(r.seat(a["id"]).ms == 12000, "the score uses monotonic elapsed time plus one miss penalty")
+r.submit_done(a["id"], run_id, 0)
+ok(r.seat(a["id"]).ms == 12000, "a duplicate cannot replace the recorded time or penalty")
+finish(r, {b["id"]: 13000})
 ok(r.phase == "round", "everyone done should close the round, got " + r.phase)
 ok(r.result["winnerId"] == a["id"], "the faster player must take the round")
 ok(r.seat(a["id"]).score == 1 and r.seat(b["id"]).score == 0, "round score")
@@ -152,9 +171,16 @@ r.submit_choice(a["id"], "odd-tile")
 r.submit_choice(b["id"], "odd-tile")
 step(); step()                                # flip -> countdown -> play
 ok(r.seeds != seeds_r1, "round two must not replay round one's boards")
+r.set_progress(a["id"], run_id, 1)
+r.submit_done(a["id"], run_id, 0)
+ok(r.seat(a["id"]).progress == 0 and r.seat(a["id"]).ms is None,
+   "round one messages must not affect round two")
 finish(r, {a["id"]: 8000, b["id"]: 11000})
+r.finish_round()
+ok(r.seat(a["id"]).score == 2, "repeated round finalization must not award another point")
 step()                                        # round -> finish_match (2-0)
 ok(r.phase == "over", "two round wins should end a best-of-three, got " + r.phase)
+r.finish_match()
 
 ada, bo = TK.DB.by_id(a["id"]), TK.DB.by_id(b["id"])
 ok(ada["wins"] == 1 and ada["duels"] == 1 and ada["streak"] == 1, "the match winner banks exactly one win")
@@ -307,6 +333,7 @@ with open(GAMES_JS, encoding="utf-8") as fh:
 ok(sorted(client_ids) == sorted(TK.GAME_IDS),
    "client/server game lists differ:\n  only in js/games.js: %s\n  only in the catalog: %s"
    % (sorted(set(client_ids) - set(TK.GAME_IDS)), sorted(set(TK.GAME_IDS) - set(client_ids))))
+ok(len(client_ids) == 24, "all 24 puzzles must remain available")
 
 # --------------------------------------------------------------------------
 # 7. the economy: thresholds, streaks, season-stamped badges (#1, #2, #6)

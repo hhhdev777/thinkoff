@@ -867,6 +867,7 @@
   /* ---------------------------------------------------------------- play */
   function startPlay() {
     var r = S.room;
+    var runId = r.seeds[0];
     var key = r.code + '|' + r.round + '|' + r.gameId;
     if (S.playKey === key) return;
     S.playKey = key;
@@ -885,8 +886,8 @@
       rivals: rivals,
       quitLabel: 'Forfeit',
       onQuit: confirmForfeit,
-      onProgress: function (idx) { N.send({ t: 'progress', idx: idx }); },
-      onDone: function (res) { N.send({ t: 'done', ms: res.ms, misses: res.misses }); }
+      onProgress: function (idx) { N.send({ t: 'progress', runId: runId, idx: idx }); },
+      onDone: function (res) { N.send({ t: 'done', runId: runId, misses: res.misses }); }
     });
   }
 

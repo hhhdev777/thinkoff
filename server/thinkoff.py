@@ -140,6 +140,10 @@ def now_ms():
     return int(time.time() * 1000)
 
 
+def monotonic_ms():
+    return time.monotonic_ns() // 1_000_000
+
+
 def week_key(dt=None):
     dt = dt or datetime.now(timezone.utc)
     iso = dt.isocalendar()
@@ -768,7 +772,12 @@ class Room:
             if self.phase == "over":
                 self.push()
                 return
-            t = threading.Timer(DROP_GRACE_SECONDS, lambda: self.remove(pid))
+            def expire():
+                with self.lock:
+                    if self._drop_timers.get(pid) is t and not s.connected:
+                        self.remove(pid)
+
+            t = threading.Timer(DROP_GRACE_SECONDS, expire)
             t.daemon = True
             self._drop_timers[pid] = t
             t.start()
@@ -839,17 +848,17 @@ class Room:
         self.deadline = now_ms() + int(seconds * 1000)
 
         def run():
-            if self._closed:
-                return
             try:
                 with self.lock:
-                    fn()
+                    if not self._closed and self._timer is timer:
+                        fn()
             except Exception as exc:                      # noqa: BLE001
                 log("timer error in room %s: %r" % (self.code, exc))
 
-        self._timer = threading.Timer(seconds, run)
-        self._timer.daemon = True
-        self._timer.start()
+        timer = threading.Timer(seconds, run)
+        self._timer = timer
+        timer.daemon = True
+        timer.start()
 
     # -- broadcasting ----------------------------------------------------
     def view(self):
@@ -893,6 +902,8 @@ class Room:
     # -- match flow ------------------------------------------------------
     def start_match(self, pid):
         with self.lock:
+            if self.phase != "lobby":
+                raise ValueError("The match has already started")
             if pid != self.host:
                 raise ValueError("Only the host can start")
             if len(self.live()) < 2:
@@ -1021,35 +1032,41 @@ class Room:
             if self.phase != "countdown":
                 return
             self.phase = "play"
-            self.started_at = now_ms()
+            self.started_at = monotonic_ms()
             self.push()
             self.after(SELECT_SECONDS + 300, self.force_finish)   # hard ceiling
 
-    def set_progress(self, pid, idx):
+    def set_progress(self, pid, run_id, idx):
         with self.lock:
-            if self.phase != "play":
+            if self.phase != "play" or run_id != self.seeds[0]:
                 return
             s = self.seat(pid)
-            if not s:
+            if not s or s.left or s.ms is not None:
                 return
-            s.progress = max(s.progress, min(int(idx), ROUNDS_PER_GAME))
+            if type(idx) is not int or not 1 <= idx <= ROUNDS_PER_GAME or idx != s.progress + 1:
+                return
+            s.progress = idx
             payload = {"t": "progress", "id": pid, "progress": s.progress}
             for o in self.live():
                 if o.pid != pid:
                     HUB.send_to(o.pid, payload)
 
-    def submit_done(self, pid, ms, misses):
+    def submit_done(self, pid, run_id, misses):
         with self.lock:
-            if self.phase != "play":
+            if self.phase != "play" or run_id != self.seeds[0]:
                 return
             s = self.seat(pid)
-            if not s or s.ms is not None:
+            if not s or s.left or s.ms is not None:
                 return
-            # sanity clamp: nobody solves five puzzles in under a second
-            ms = max(600.0, min(float(ms), 15 * 60 * 1000.0))
-            s.ms = ms
-            s.misses = max(0, int(misses))
-            s.progress = ROUNDS_PER_GAME
+            if s.progress != ROUNDS_PER_GAME:
+                raise ValueError("Finish all five puzzles first")
+            if type(misses) is not int or not 0 <= misses <= 10_000:
+                raise ValueError("Invalid miss count")
+            # Reconnecting must not reset the clock. Use the same round start
+            # for everyone and add the wrong-answer penalty once on the server.
+            elapsed = max(1, monotonic_ms() - self.started_at)
+            s.ms = elapsed + misses * MISS_PENALTY_MS
+            s.misses = misses
             self.push()
             pending = [x for x in self.live() if x.ms is None]
             if not pending:
@@ -1070,6 +1087,8 @@ class Room:
 
     def finish_round(self):
         with self.lock:
+            if self.phase != "play":
+                return
             self.cancel_timer()
             live = self.live()
             if self.mode == "teams":
@@ -1135,6 +1154,8 @@ class Room:
     def finish_match(self):
         """The only place in the server that ever writes a win."""
         with self.lock:
+            if self.phase != "round":
+                return
             self.cancel_timer()
             live = self.live()
             gains = {}
@@ -1759,12 +1780,12 @@ class Session:
     def do_progress(self, msg):
         room = self.room()
         if room:
-            room.set_progress(self.pid, msg.get("idx", 0))
+            room.set_progress(self.pid, msg.get("runId"), msg.get("idx"))
 
     def do_done(self, msg):
         room = self.room()
         if room:
-            room.submit_done(self.pid, msg.get("ms", 0), msg.get("misses", 0))
+            room.submit_done(self.pid, msg.get("runId"), msg.get("misses"))
 
     def do_forfeit(self, msg):
         room = self.room()
